@@ -1,0 +1,22 @@
+{
+  "name": "ghidra-ai",
+  "version": "0.1.0",
+  "description": "AI-oriented CLI for Ghidra reverse engineering framework",
+  "bin": {
+    "ghidra-ai": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/index.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "commander": "^12.0.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.5.0",
+    "tsx": "^4.16.0",
+    "vitest": "^2.0.0",
+    "@types/node": "^20.14.0"
+  }
+}
