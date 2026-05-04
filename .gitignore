@@ -88,3 +88,12 @@ core.*
 # python files
 *.egg-info
 __pycache__
+
+# AI-CLI build artifacts
+cli/node_modules/
+cli/dist/
+cli/*.tgz
+
+# Bridge runtime files
+*.port
+*.pid
