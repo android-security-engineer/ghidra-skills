@@ -5,6 +5,18 @@ description: >
     binary analysis, decompilation, disassembly, function inspection, cross-reference
     analysis, string search, memory layout, import/export analysis, type system
     management, and call graph generation.
+author: CC11001100
+version: 1.0.0
+category: reverse-engineering
+tags:
+  - ghidra
+  - reverse-engineering
+  - binary-analysis
+  - decompiler
+  - security
+  - malware-analysis
+homepage: https://github.com/CC11001100/AI-ghidra
+repository: https://github.com/CC11001100/AI-ghidra
 ---
 
 # Ghidra AI-CLI
@@ -30,6 +42,13 @@ ghidra-ai --project myproject decompile main
 
 # Find cross-references
 ghidra-ai --project myproject xref-to 0x401000
+```
+
+## Docker Usage
+
+```bash
+docker compose up ghidra-ai
+docker compose exec ghidra-ai ghidra-ai --project myproject summary
 ```
 
 ## Architecture

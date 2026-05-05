@@ -1,0 +1,25 @@
+{
+  "name": "ghidra-ai",
+  "description": "Ghidra reverse engineering CLI for AI agents",
+  "author": "CC11001100",
+  "version": "1.0.0",
+  "category": "reverse-engineering",
+  "homepage": "https://github.com/CC11001100/AI-ghidra",
+  "repository": "https://github.com/CC11001100/AI-ghidra",
+  "entry": "skill.md",
+  "references": [
+    "references/commands.md",
+    "references/bridge.md",
+    "references/workflows.md"
+  ],
+  "requirements": {
+    "ghidra": ">=11.0",
+    "node": ">=18.0",
+    "java": ">=17"
+  },
+  "permissions": [
+    "execute:ghidra-ai",
+    "read:projects",
+    "write:projects"
+  ]
+}

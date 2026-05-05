@@ -1,15 +1,38 @@
 {
   "name": "ghidra-ai",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "AI-oriented CLI for Ghidra reverse engineering framework",
+  "main": "dist/index.js",
   "bin": {
     "ghidra-ai": "./dist/index.js"
   },
+  "files": [
+    "dist/",
+    "bridge/"
+  ],
   "scripts": {
     "build": "tsc",
     "dev": "tsx src/index.ts",
     "test": "vitest run"
   },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CC11001100/AI-ghidra.git",
+    "directory": "cli"
+  },
+  "keywords": [
+    "ghidra",
+    "reverse-engineering",
+    "ai",
+    "cli",
+    "decompiler",
+    "binary-analysis"
+  ],
+  "author": "CC11001100",
+  "license": "Apache-2.0",
   "dependencies": {
     "commander": "^12.0.0"
   },

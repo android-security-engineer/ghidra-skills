@@ -1,0 +1,7 @@
+Ghidra/
+.git/
+node_modules/
+docs/
+*.md
+.claude/
+CC11001100-AI-ghidra-ghidra-ai/

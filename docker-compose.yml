@@ -1,0 +1,9 @@
+services:
+  ghidra-ai:
+    build: .
+    environment:
+      - GHIDRA_INSTALL_DIR=/opt/ghidra
+    volumes:
+      - ./projects:/app/projects
+      - ./binaries:/app/binaries
+    working_dir: /app

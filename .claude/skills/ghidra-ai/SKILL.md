@@ -1,5 +1,6 @@
 ---
 name: ghidra-ai
+version: 1.0.0
 description: >
     Use ghidra-ai for reverse engineering tasks: binary analysis, decompilation,
     function inspection, cross-reference analysis, pattern discovery, and type system
@@ -13,6 +14,7 @@ description: >
     - Ghidra project management
     - Type management (structs, enums, typedefs)
     - Import/export analysis
+tags: [reverse-engineering, ghidra, binary-analysis, decompiler, security, malware-analysis]
 ---
 
 # ghidra-ai Agent Reference
@@ -184,6 +186,13 @@ ghidra-ai --project analysis callers main
 
 # 6. Check memory layout
 ghidra-ai --project analysis mem-map
+```
+
+## Docker Usage
+
+```bash
+docker compose up ghidra-ai
+docker compose exec ghidra-ai ghidra-ai --project myproject summary
 ```
 
 ## Environment Variables

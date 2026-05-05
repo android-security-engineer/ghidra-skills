@@ -1,0 +1,31 @@
+{
+  "name": "ai-ghidra",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ghidra reverse engineering framework with AI-oriented CLI integration and Skills marketplace support",
+  "workspaces": [
+    "cli"
+  ],
+  "scripts": {
+    "build": "npm run build -w cli",
+    "test": "npm test -w cli",
+    "cli": "npm run dev -w cli"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CC11001100/AI-ghidra.git"
+  },
+  "keywords": [
+    "ghidra",
+    "reverse-engineering",
+    "ai",
+    "cli",
+    "skills",
+    "marketplace",
+    "decompiler",
+    "binary-analysis",
+    "malware-analysis"
+  ],
+  "author": "CC11001100",
+  "license": "Apache-2.0"
+}
