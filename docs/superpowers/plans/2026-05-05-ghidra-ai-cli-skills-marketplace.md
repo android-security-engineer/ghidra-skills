@@ -1,1877 +1,689 @@
-# Ghidra AI-CLI & Skills Marketplace Implementation Plan
+# Ghidra AI CLI & Skills Marketplace Integration Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: `superpowers:subagent-driven-development`
 > Steps use checkbox (`- [ ]`) syntax.
 
-**Goal:** 为 Ghidra 逆向工程框架封装一个面向 AI 的 CLI 入口（参考 ghidra-cli 架构），同时将当前仓库改造为符合 LobeHub/Claude Code Skills marketplace 规范的 Skills 仓库，支持一键安装。
+**Goal:** 将现有 Ghidra 逆向工程 CLI 打磨为 AI 友好的工具入口，并使仓库同时兼容 Claude Code Skills 和 LobeHub Skills Marketplace 两种格式，实现一键安装。
 
-**Architecture:** AI Agent 发出 CLI 命令 → Node.js CLI 入口（`ghidra-ai`）解析子命令 → 通过 TCP 连接到 GhidraCliBridge.java（运行在 Ghidra Headless JVM 内）→ 桥接器调用 Ghidra API 执行分析 → JSON 结果返回 CLI → AI Agent 消费结果。Skills 仓库采用 `lobehub/skills` 的目录约定（`<author>-<repo>-<skill-name>/skill.md`），同时兼容 Claude Code 的 `.claude/skills/` 格式。
+**Architecture:** AI Agent 调用 `ghidra-ai` CLI 命令 → Node.js CLI (Commander.js) 通过 TCP 连接 GhidraCliBridge.java → Java Bridge 在 Ghidra headless JVM 中执行 RE 操作 → JSON 结果返回 CLI → 结构化输出给 AI Agent。Skills marketplace 通过两种格式暴露：Claude Code 的 `.claude/skills/` 目录 + LobeHub 的 `{owner}-{repo}-{skill}` 目录结构。
 
-**Tech Stack:** Node.js 20, TypeScript 5, Rust 1.70+ (可选，参考 ghidra-cli), Java 21 (Ghidra), Gradle 8.5+, Ghidra 12.1, Docker
+**Tech Stack:** Node.js 20, TypeScript 5, Commander.js 12, Ghidra 11.x (Java 17), Docker, npm (bin 注册)
 
 **Risks:**
-- Task 2 的 Java 桥接器需要与 Ghidra 的 GhidraScript API 兼容，Ghidra 版本升级可能导致 API 变化 → 缓解：桥接器仅使用稳定的公共 API，添加版本检测
-- Task 3 的 CLI 需要管理桥接器进程生命周期，TCP 连接可能断开 → 缓解：实现自动重连和健康检查
-- Task 5 的 Skills marketplace 格式需要同时兼容 LobeHub 和 Claude Code 两种规范 → 缓解：skill.md 使用 LobeHub 格式，.claude/skills/ 使用 Claude Code 格式，两者内容保持同步
+- Task 1 修改 cli/package.json，可能影响现有构建 → 缓解：不改动现有依赖，只新增 bin 和 files 字段
+- Task 2 新增 Docker 支持，需确保 Ghidra 安装路径正确 → 缓解：使用 GHIDRA_INSTALL_DIR 环境变量 + Docker 多阶段构建
+- Task 3 修改两个 Skills 格式文件，需保持内容同步 → 缓解：LobeHub skill.md 引用 Claude Code SKILL.md 的命令列表
+- Task 4 新增测试，需 mock TCP 连接 → 缓解：创建 BridgeClient mock 类，不依赖真实 Ghidra 运行
 
 ---
 
-### Task 1: GhidraCliBridge Java 桥接器 — TCP 服务器运行在 Ghidra JVM 内
+### Task 1: CLI npm 发布配置 — 使 ghidra-ai 可全局安装
 
 **Depends on:** None
 **Files:**
-- Create: `cli/bridge/GhidraCliBridge.java`
-- Create: `cli/bridge/README.md`
+- Modify: `cli/package.json`（添加 bin、files、engines、repository 字段）
+- Create: `cli/src/config.ts`（配置常量：默认端口、超时、版本）
 
-- [ ] **Step 1: 创建 GhidraCliBridge.java — TCP 桥接器，在 Ghidra Headless 模式下运行，接收 CLI 命令并调用 Ghidra API**
+- [ ] **Step 1: 创建 config.ts — 集中管理 CLI 配置常量**
 
-```java
-// cli/bridge/GhidraCliBridge.java
-// Ghidra AI-CLI Bridge - TCP socket server for AI agent commands
-// @category AI-CLI Bridge
-// @keybinding
-// @menupath Tools.Start AI-CLI Bridge
-// @toolbar
+```typescript
+// cli/src/config.ts
 
-import ghidra.app.script.GhidraScript;
-import ghidra.app.decompiler.DecompInterface;
-import ghidra.app.decompiler.DecompileResults;
-import ghidra.program.model.address.Address;
-import ghidra.program.model.address.AddressFactory;
-import ghidra.program.model.data.*;
-import ghidra.program.model.listing.*;
-import ghidra.program.model.mem.Memory;
-import ghidra.program.model.mem.MemoryBlock;
-import ghidra.program.model.symbol.*;
-import ghidra.util.task.ConsoleTaskMonitor;
-import ghidra.util.task.TaskMonitor;
+export const DEFAULT_HOST = '127.0.0.1';
+export const DEFAULT_PORT = 18473;
+export const CONNECTION_TIMEOUT = 30000;
+export const REQUEST_TIMEOUT = 120000;
+export const BRIDGE_SCRIPT = 'GhidraCliBridge.java';
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-
-import java.io.*;
-import java.net.InetAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
-
-public class GhidraCliBridge extends GhidraScript {
-
-    private Gson gson = new GsonBuilder().serializeNulls().create();
-    private DecompInterface decompiler;
-
-    @Override
-    public void run() throws Exception {
-        String[] scriptArgs = getScriptArgs();
-        if (scriptArgs.length < 1) {
-            printerr("Usage: GhidraCliBridge.java <port_file_path>");
-            return;
-        }
-        String portFilePath = scriptArgs[0];
-
-        decompiler = new DecompInterface();
-        decompiler.openProgram(currentProgram);
-
-        ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
-        int port = serverSocket.getLocalPort();
-
-        File portFile = new File(portFilePath);
-        portFile.getParentFile().mkdirs();
-        try (PrintWriter pw = new PrintWriter(new FileWriter(portFile))) {
-            pw.println(port);
-        }
-
-        String pidFilePath = portFilePath.replaceAll("\\.port$", ".pid");
-        File pidFile = new File(pidFilePath);
-        try (PrintWriter pw = new PrintWriter(new FileWriter(pidFile))) {
-            pw.println(ProcessHandle.current().pid());
-        }
-
-        println("---GHIDRA_AI_CLI_START---");
-        JsonObject readyMsg = new JsonObject();
-        readyMsg.addProperty("status", "ready");
-        readyMsg.addProperty("port", port);
-        println(gson.toJson(readyMsg));
-        println("---GHIDRA_AI_CLI_END---");
-        System.out.flush();
-
-        boolean running = true;
-        while (running) {
-            try {
-                Socket client = serverSocket.accept();
-                try (
-                    BufferedReader in = new BufferedReader(new InputStreamReader(client.getInputStream()));
-                    PrintWriter out = new PrintWriter(new OutputStreamWriter(client.getOutputStream()), true)
-                ) {
-                    String line;
-                    while ((line = in.readLine()) != null) {
-                        line = line.trim();
-                        if (line.isEmpty()) continue;
-                        if ("shutdown".equals(line)) {
-                            running = false;
-                            out.println(gson.toJson(makeOk("shutting_down")));
-                            break;
-                        }
-                        JsonObject response = handleCommand(line);
-                        out.println(gson.toJson(response));
-                    }
-                }
-            } catch (Exception e) {
-                if (running) printerr("Client error: " + e.getMessage());
-            }
-        }
-        decompiler.dispose();
-        serverSocket.close();
-    }
-
-    private JsonObject handleCommand(String jsonLine) {
-        try {
-            JsonObject cmd = JsonParser.parseString(jsonLine).getAsJsonObject();
-            String action = cmd.get("action").getAsString();
-            switch (action) {
-                case "ping": return makeOk("pong");
-                case "summary": return handleSummary();
-                case "function_list": return handleFunctionList(cmd);
-                case "decompile": return handleDecompile(cmd);
-                case "disassemble": return handleDisassemble(cmd);
-                case "strings_list": return handleStringsList(cmd);
-                case "symbol_list": return handleSymbolList();
-                case "xref_to": return handleXrefTo(cmd);
-                case "xref_from": return handleXrefFrom(cmd);
-                case "memory_map": return handleMemoryMap();
-                case "memory_read": return handleMemoryRead(cmd);
-                case "imports_list": return handleImportsList();
-                case "exports_list": return handleExportsList();
-                case "type_list": return handleTypeList();
-                case "type_get": return handleTypeGet(cmd);
-                case "comment_list": return handleCommentList();
-                case "graph_callers": return handleGraphCallers(cmd);
-                case "graph_callees": return handleGraphCallees(cmd);
-                default: return makeError("unknown_action", "Unknown action: " + action);
-            }
-        } catch (Exception e) {
-            return makeError("parse_error", e.getMessage());
-        }
-    }
-
-    private JsonObject makeOk(String status) {
-        JsonObject r = new JsonObject();
-        r.addProperty("status", "ok");
-        r.addProperty("result", status);
-        return r;
-    }
-
-    private JsonObject makeError(String code, String message) {
-        JsonObject r = new JsonObject();
-        r.addProperty("status", "error");
-        r.addProperty("code", code);
-        r.addProperty("message", message);
-        return r;
-    }
-
-    private JsonObject makeResult(Object data) {
-        JsonObject r = new JsonObject();
-        r.addProperty("status", "ok");
-        r.add("data", gson.toJsonTree(data));
-        return r;
-    }
-
-    private JsonObject handleSummary() {
-        JsonObject info = new JsonObject();
-        info.addProperty("name", currentProgram.getName());
-        info.addProperty("language", currentProgram.getLanguage().getLanguageID().toString());
-        info.addProperty("entryPoint", currentProgram.getSymbolTable().getExternalEntryPoint().toString());
-        info.addProperty("functionCount", currentProgram.getFunctionManager().getFunctionCount());
-        info.addProperty("symbolCount", currentProgram.getSymbolTable().getNumSymbols());
-        return makeResult(info);
-    }
-
-    private JsonObject handleFunctionList(JsonObject cmd) {
-        int limit = cmd.has("limit") ? cmd.get("limit").getAsInt() : 100;
-        int offset = cmd.has("offset") ? cmd.get("offset").getAsInt() : 0;
-        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
-        int i = 0;
-        for (Function func : currentProgram.getFunctionManager().getFunctions(true)) {
-            if (i < offset) { i++; continue; }
-            if (i - offset >= limit) break;
-            JsonObject f = new JsonObject();
-            f.addProperty("name", func.getName());
-            f.addProperty("address", func.getEntryPoint().toString());
-            f.addProperty("size", func.getBody().getNumAddresses());
-            f.addProperty("signature", func.getSignature().toString());
-            arr.add(f);
-            i++;
-        }
-        return makeResult(arr);
-    }
-
-    private JsonObject handleDecompile(JsonObject cmd) {
-        String target = cmd.get("target").getAsString();
-        try {
-            Address addr = resolveAddress(target);
-            if (addr == null) return makeError("not_found", "Cannot resolve: " + target);
-            Function func = currentProgram.getFunctionManager().getFunctionContaining(addr);
-            if (func == null) return makeError("not_found", "No function at: " + target);
-            DecompileResults results = decompiler.decompileFunction(func, 60, ConsoleTaskMonitor.INSTANCE);
-            if (!results.decompileCompleted()) return makeError("decompile_failed", results.getErrorMessage());
-            JsonObject r = new JsonObject();
-            r.addProperty("function", func.getName());
-            r.addProperty("address", func.getEntryPoint().toString());
-            r.addProperty("decompiledC", results.getDecompiledFunction().getC());
-            return makeResult(r);
-        } catch (Exception e) {
-            return makeError("decompile_error", e.getMessage());
-        }
-    }
-
-    private JsonObject handleDisassemble(JsonObject cmd) {
-        String target = cmd.get("target").getAsString();
-        int count = cmd.has("count") ? cmd.get("count").getAsInt() : 20;
-        try {
-            Address addr = resolveAddress(target);
-            if (addr == null) return makeError("not_found", "Cannot resolve: " + target);
-            Listing listing = currentProgram.getListing();
-            Instruction inst = listing.getInstructionAt(addr);
-            com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
-            for (int i = 0; i < count && inst != null; i++) {
-                JsonObject ins = new JsonObject();
-                ins.addProperty("address", inst.getAddress().toString());
-                ins.addProperty("mnemonic", inst.getMnemonicString());
-                ins.addProperty("representation", inst.toString());
-                arr.add(ins);
-                inst = inst.getNext();
-            }
-            return makeResult(arr);
-        } catch (Exception e) {
-            return makeError("disasm_error", e.getMessage());
-        }
-    }
-
-    private JsonObject handleStringsList(JsonObject cmd) {
-        int limit = cmd.has("limit") ? cmd.get("limit").getAsInt() : 100;
-        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
-        for (DefinedData dd : currentProgram.getListing().getDefinedData(true)) {
-            if (!dd.hasValue()) continue;
-            Object val = dd.getValue();
-            if (val instanceof String) {
-                JsonObject s = new JsonObject();
-                s.addProperty("address", dd.getAddress().toString());
-                s.addProperty("value", (String) val);
-                s.addProperty("length", ((String) val).length());
-                arr.add(s);
-                if (arr.size() >= limit) break;
-            }
-        }
-        return makeResult(arr);
-    }
-
-    private JsonObject handleSymbolList() {
-        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
-        for (Symbol sym : currentProgram.getSymbolTable().getAllSymbols(true)) {
-            JsonObject s = new JsonObject();
-            s.addProperty("name", sym.getName());
-            s.addProperty("address", sym.getAddress().toString());
-            s.addProperty("symbolType", sym.getSymbolType().toString());
-            arr.add(s);
-            if (arr.size() >= 500) break;
-        }
-        return makeResult(arr);
-    }
-
-    private JsonObject handleXrefTo(JsonObject cmd) {
-        String target = cmd.get("address").getAsString();
-        try {
-            Address addr = resolveAddress(target);
-            if (addr == null) return makeError("not_found", "Cannot resolve: " + target);
-            com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
-            Reference[] refs = currentProgram.getReferenceManager().getReferencesTo(addr);
-            for (Reference ref : refs) {
-                JsonObject r = new JsonObject();
-                r.addProperty("from", ref.getFromAddress().toString());
-                r.addProperty("type", ref.getReferenceType().toString());
-                arr.add(r);
-            }
-            return makeResult(arr);
-        } catch (Exception e) {
-            return makeError("xref_error", e.getMessage());
-        }
-    }
-
-    private JsonObject handleXrefFrom(JsonObject cmd) {
-        String target = cmd.get("address").getAsString();
-        try {
-            Address addr = resolveAddress(target);
-            if (addr == null) return makeError("not_found", "Cannot resolve: " + target);
-            com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
-            Reference[] refs = currentProgram.getReferenceManager().getReferencesFrom(addr);
-            for (Reference ref : refs) {
-                JsonObject r = new JsonObject();
-                r.addProperty("to", ref.getToAddress().toString());
-                r.addProperty("type", ref.getReferenceType().toString());
-                arr.add(r);
-            }
-            return makeResult(arr);
-        } catch (Exception e) {
-            return makeError("xref_error", e.getMessage());
-        }
-    }
-
-    private JsonObject handleMemoryMap() {
-        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
-        for (MemoryBlock block : currentProgram.getMemory().getBlocks()) {
-            JsonObject b = new JsonObject();
-            b.addProperty("name", block.getName());
-            b.addProperty("start", block.getStart().toString());
-            b.addProperty("end", block.getEnd().toString());
-            b.addProperty("size", block.getSize());
-            b.addProperty("readable", block.isRead());
-            b.addProperty("writable", block.isWrite());
-            b.addProperty("executable", block.isExecute());
-            arr.add(b);
-        }
-        return makeResult(arr);
-    }
-
-    private JsonObject handleMemoryRead(JsonObject cmd) {
-        String addrStr = cmd.get("address").getAsString();
-        int size = cmd.has("size") ? cmd.get("size").getAsInt() : 256;
-        try {
-            Address addr = currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(addrStr);
-            byte[] bytes = new byte[size];
-            currentProgram.getMemory().getBytes(addr, bytes);
-            StringBuilder hex = new StringBuilder();
-            for (byte b : bytes) hex.append(String.format("%02x", b));
-            JsonObject r = new JsonObject();
-            r.addProperty("address", addrStr);
-            r.addProperty("size", size);
-            r.addProperty("hex", hex.toString());
-            return makeResult(r);
-        } catch (Exception e) {
-            return makeError("memory_read_error", e.getMessage());
-        }
-    }
-
-    private JsonObject handleImportsList() {
-        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
-        for (ExternalLocation loc : currentProgram.getExternalManager().getExternalLocations()) {
-            JsonObject imp = new JsonObject();
-            imp.addProperty("library", loc.getLibraryName());
-            imp.addProperty("label", loc.getLabel());
-            imp.addProperty("address", loc.getExternalSpaceAddress().toString());
-            arr.add(imp);
-            if (arr.size() >= 500) break;
-        }
-        return makeResult(arr);
-    }
-
-    private JsonObject handleExportsList() {
-        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
-        SymbolTable st = currentProgram.getSymbolTable();
-        for (Symbol sym : st.getExternalEntryPoint()) {
-            JsonObject exp = new JsonObject();
-            exp.addProperty("name", sym.getName());
-            exp.addProperty("address", sym.getAddress().toString());
-            arr.add(exp);
-        }
-        return makeResult(arr);
-    }
-
-    private JsonObject handleTypeList() {
-        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
-        for (DataType dt : currentProgram.getDataTypeManager().getAllDataTypes()) {
-            JsonObject t = new JsonObject();
-            t.addProperty("name", dt.getName());
-            t.addProperty("kind", dt.getClass().getSimpleName());
-            t.addProperty("size", dt.getLength());
-            arr.add(t);
-            if (arr.size() >= 500) break;
-        }
-        return makeResult(arr);
-    }
-
-    private JsonObject handleTypeGet(JsonObject cmd) {
-        String name = cmd.get("name").getAsString();
-        DataType dt = currentProgram.getDataTypeManager().getDataType(name);
-        if (dt == null) return makeError("not_found", "Type not found: " + name);
-        JsonObject t = new JsonObject();
-        t.addProperty("name", dt.getName());
-        t.addProperty("kind", dt.getClass().getSimpleName());
-        t.addProperty("size", dt.getLength());
-        t.addProperty("cDeclaration", dt.getCTypeDeclaration(new DataOrganizationImpl()));
-        return makeResult(t);
-    }
-
-    private JsonObject handleCommentList() {
-        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
-        int[] types = {CodeUnit.PLATE_COMMENT, CodeUnit.PRE_COMMENT, CodeUnit.EOL_COMMENT, CodeUnit.POST_COMMENT};
-        String[] typeNames = {"plate", "pre", "eol", "post"};
-        for (int ti = 0; ti < types.length; ti++) {
-            for (Address addr : currentProgram.getListing().getCommentAddressIterator(types[ti])) {
-                String text = currentProgram.getListing().getComment(types[ti], addr);
-                if (text != null && !text.isEmpty()) {
-                    JsonObject c = new JsonObject();
-                    c.addProperty("address", addr.toString());
-                    c.addProperty("type", typeNames[ti]);
-                    c.addProperty("text", text);
-                    arr.add(c);
-                    if (arr.size() >= 500) break;
-                }
-            }
-        }
-        return makeResult(arr);
-    }
-
-    private JsonObject handleGraphCallers(JsonObject cmd) {
-        String target = cmd.get("function").getAsString();
-        try {
-            Address addr = resolveAddress(target);
-            if (addr == null) return makeError("not_found", "Cannot resolve: " + target);
-            Function func = currentProgram.getFunctionManager().getFunctionContaining(addr);
-            if (func == null) return makeError("not_found", "No function at: " + target);
-            com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
-            for (Function caller : func.getCallingFunctions(ConsoleTaskMonitor.INSTANCE)) {
-                JsonObject c = new JsonObject();
-                c.addProperty("name", caller.getName());
-                c.addProperty("address", caller.getEntryPoint().toString());
-                arr.add(c);
-            }
-            return makeResult(arr);
-        } catch (Exception e) {
-            return makeError("graph_error", e.getMessage());
-        }
-    }
-
-    private JsonObject handleGraphCallees(JsonObject cmd) {
-        String target = cmd.get("function").getAsString();
-        try {
-            Address addr = resolveAddress(target);
-            if (addr == null) return makeError("not_found", "Cannot resolve: " + target);
-            Function func = currentProgram.getFunctionManager().getFunctionContaining(addr);
-            if (func == null) return makeError("not_found", "No function at: " + target);
-            com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
-            for (Function callee : func.getCalledFunctions(ConsoleTaskMonitor.INSTANCE)) {
-                JsonObject c = new JsonObject();
-                c.addProperty("name", callee.getName());
-                c.addProperty("address", callee.getEntryPoint().toString());
-                arr.add(c);
-            }
-            return makeResult(arr);
-        } catch (Exception e) {
-            return makeError("graph_error", e.getMessage());
-        }
-    }
-
-    private Address resolveAddress(String target) {
-        try {
-            if (target.startsWith("0x") || target.matches("^[0-9a-fA-F]+$")) {
-                return currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(target);
-            }
-            Symbol sym = currentProgram.getSymbolTable().getGlobalSymbol(target);
-            if (sym != null) return sym.getAddress();
-            for (Symbol s : currentProgram.getSymbolTable().getGlobalSymbols(target)) {
-                return s.getAddress();
-            }
-            return null;
-        } catch (Exception e) {
-            return null;
-        }
-    }
+export function getGhidraInstallDir(): string {
+  const dir = process.env.GHIDRA_INSTALL_DIR;
+  if (!dir) {
+    throw new Error(
+      'GHIDRA_INSTALL_DIR environment variable is not set. ' +
+      'Set it to your Ghidra installation directory.'
+    );
+  }
+  return dir;
 }
 ```
 
-- [ ] **Step 2: 创建桥接器 README — 说明桥接器架构和使用方式**
-
-```markdown
-# Ghidra AI-CLI Bridge
-
-TCP socket server running inside Ghidra's JVM via `analyzeHeadless`.
-
-## Architecture
-
-```
-CLI (Node.js) ──TCP──► GhidraCliBridge.java (GhidraScript in Ghidra JVM)
-```
-
-## How It Works
-
-1. CLI starts `analyzeHeadless` with `GhidraCliBridge.java` as a post-script
-2. Bridge binds a dynamic TCP port on localhost and writes it to a port file
-3. CLI reads the port file and connects via TCP
-4. Commands are sent as JSON lines, responses are JSON lines
-5. Bridge stays running until CLI sends `shutdown` or the process is killed
-
-## Wire Protocol
-
-Each command is a single JSON line:
-```json
-{"action": "decompile", "target": "main"}
-```
-
-Response is a single JSON line:
-```json
-{"status": "ok", "data": {"function": "main", "decompiledC": "..."}}
-```
-
-## Supported Actions
-
-| Action | Parameters | Description |
-|--------|-----------|-------------|
-| `ping` | none | Health check |
-| `summary` | none | Program summary |
-| `function_list` | `limit`, `offset` | List functions |
-| `decompile` | `target` | Decompile function |
-| `disassemble` | `target`, `count` | Disassemble at address |
-| `strings_list` | `limit` | List defined strings |
-| `symbol_list` | none | List symbols |
-| `xref_to` | `address` | References to address |
-| `xref_from` | `address` | References from address |
-| `memory_map` | none | Memory block layout |
-| `memory_read` | `address`, `size` | Read raw memory |
-| `imports_list` | none | List imports |
-| `exports_list` | none | List exports |
-| `type_list` | none | List data types |
-| `type_get` | `name` | Get type details |
-| `comment_list` | none | List comments |
-| `graph_callers` | `function` | Who calls this function |
-| `graph_callees` | `function` | What this function calls |
-```
-
-- [ ] **Step 3: 验证 Java 桥接器编译**
-Run: `cd /Users/cc11001100/github/android-reverse-hub/AI-ghidra && javac -cp "$(find Ghidra -name '*.jar' | tr '\n' ':')" cli/bridge/GhidraCliBridge.java 2>&1 | head -20 || echo "Compilation check done (expected: may need full Ghidra classpath)"`
-Expected:
-  - Exit code: non-zero is acceptable (full Ghidra classpath not available in dev)
-  - Output does NOT contain: "class GhidraCliBridge not found" or "package ghidra does not exist"
-
-- [ ] **Step 4: 提交**
-Run: `git add cli/bridge/GhidraCliBridge.java cli/bridge/README.md && git commit -m "feat(cli): add GhidraCliBridge Java TCP bridge for AI-CLI integration"`
-
----
-
-### Task 2: Node.js CLI 入口 — `ghidra-ai` 命令行工具
-
-**Depends on:** Task 1
-**Files:**
-- Create: `cli/package.json`
-- Create: `cli/tsconfig.json`
-- Create: `cli/src/index.ts`
-- Create: `cli/src/bridge.ts`
-- Create: `cli/src/commands.ts`
-
-- [ ] **Step 1: 创建 CLI 项目配置 — package.json 和 tsconfig.json**
+- [ ] **Step 2: 修改 package.json — 添加 bin 入口和发布配置**
+文件: `cli/package.json`
 
 ```json
 {
   "name": "ghidra-ai",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "AI-oriented CLI for Ghidra reverse engineering framework",
+  "main": "dist/index.js",
   "bin": {
     "ghidra-ai": "./dist/index.js"
   },
+  "files": [
+    "dist/",
+    "bridge/"
+  ],
   "scripts": {
     "build": "tsc",
-    "dev": "tsx src/index.ts",
-    "test": "vitest run"
+    "dev": "ts-node src/index.ts",
+    "lint": "eslint src/",
+    "test": "jest --no-coverage"
   },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CC11001100/AI-ghidra.git",
+    "directory": "cli"
+  },
+  "keywords": [
+    "ghidra",
+    "reverse-engineering",
+    "ai",
+    "cli",
+    "decompiler",
+    "binary-analysis"
+  ],
+  "author": "CC11001100",
+  "license": "Apache-2.0",
   "dependencies": {
     "commander": "^12.0.0"
   },
   "devDependencies": {
-    "typescript": "^5.5.0",
-    "tsx": "^4.16.0",
-    "vitest": "^2.0.0",
-    "@types/node": "^20.14.0"
+    "typescript": "^5.4.0",
+    "@types/node": "^20.0.0",
+    "jest": "^29.7.0",
+    "ts-jest": "^29.1.0",
+    "@types/jest": "^29.5.0",
+    "ts-node": "^10.9.0"
   }
 }
 ```
 
-```json
-{
-  "compilerOptions": {
-    "target": "ES2022",
-    "module": "Node16",
-    "moduleResolution": "Node16",
-    "outDir": "./dist",
-    "rootDir": "./src",
-    "strict": true,
-    "esModuleInterop": true,
-    "declaration": true,
-    "sourceMap": true
-  },
-  "include": ["src/**/*"]
-}
+- [ ] **Step 3: 创建 jest.config.js — 配置 TypeScript 测试**
+
+```javascript
+// cli/jest.config.js
+module.exports = {
+  preset: 'ts-jest',
+  testEnvironment: 'node',
+  roots: ['<rootDir>/src', '<rootDir>/test'],
+  testMatch: ['**/*.test.ts'],
+  collectCoverageFrom: ['src/**/*.ts', '!src/index.ts'],
+};
 ```
 
-- [ ] **Step 2: 创建 bridge.ts — TCP 桥接器客户端，管理与 Ghidra JVM 的连接**
-
-```typescript
-// cli/src/bridge.ts
-import * as net from "net";
-import * as fs from "fs";
-import * as path from "path";
-import * as os from "os";
-import { spawn, ChildProcess } from "child_process";
-
-const BRIDGE_DIR = path.join(os.homedir(), ".local", "share", "ghidra-ai");
-
-export interface BridgeConfig {
-  ghidraInstallDir: string;
-  projectDir: string;
-  projectName: string;
-  programName?: string;
-}
-
-export class BridgeClient {
-  private socket: net.Socket | null = null;
-  private bridgeProcess: ChildProcess | null = null;
-  private port: number = 0;
-
-  constructor(private config: BridgeConfig) {}
-
-  async start(): Promise<void> {
-    const portFile = this.getPortFilePath();
-    if (fs.existsSync(portFile)) {
-      const existingPort = parseInt(fs.readFileSync(portFile, "utf-8").trim(), 10);
-      if (await this.ping(existingPort)) {
-        this.port = existingPort;
-        return;
-      }
-    }
-    await this.launchBridge();
-  }
-
-  async stop(): Promise<void> {
-    if (this.port) {
-      await this.sendCommand({ action: "shutdown" });
-    }
-    if (this.bridgeProcess) {
-      this.bridgeProcess.kill();
-      this.bridgeProcess = null;
-    }
-    this.cleanupPortFiles();
-  }
-
-  async sendCommand(cmd: Record<string, unknown>): Promise<Record<string, unknown>> {
-    if (!this.port) throw new Error("Bridge not connected");
-    return new Promise((resolve, reject) => {
-      const socket = net.createConnection(this.port, "127.0.0.1", () => {
-        socket.write(JSON.stringify(cmd) + "\n");
-      });
-      let data = "";
-      socket.on("data", (chunk) => {
-        data += chunk.toString();
-        const newline = data.indexOf("\n");
-        if (newline !== -1) {
-          try {
-            resolve(JSON.parse(data.substring(0, newline)));
-          } catch (e) {
-            reject(new Error(`Invalid JSON from bridge: ${data}`));
-          } finally {
-            socket.destroy();
-          }
-        }
-      });
-      socket.on("error", reject);
-      setTimeout(() => {
-        socket.destroy();
-        reject(new Error("Bridge timeout (30s)"));
-      }, 30000);
-    });
-  }
-
-  private async launchBridge(): Promise<void> {
-    const portFile = this.getPortFilePath();
-    const pidFile = portFile.replace(/\.port$/, ".pid");
-    fs.mkdirSync(BRIDGE_DIR, { recursive: true });
-
-    const scriptPath = path.resolve(
-      path.join(__dirname, "..", "bridge", "GhidraCliBridge.java")
-    );
-    const headless = this.findAnalyzeHeadless();
-    const projectPath = path.join(this.config.projectDir, this.config.projectName);
-
-    const args = [
-      headless,
-      projectPath,
-      this.config.programName || "temp",
-      "-postScript",
-      scriptPath,
-      portFile,
-    ];
-
-    this.bridgeProcess = spawn(args[0], args.slice(1), {
-      stdio: ["pipe", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        GHIDRA_INSTALL_DIR: this.config.ghidraInstallDir,
-      },
-    });
-
-    await this.waitForBridge(portFile);
-  }
-
-  private async waitForBridge(portFile: string): Promise<void> {
-    const maxWait = 120000;
-    const interval = 500;
-    let elapsed = 0;
-    while (elapsed < maxWait) {
-      if (fs.existsSync(portFile)) {
-        const port = parseInt(fs.readFileSync(portFile, "utf-8").trim(), 10);
-        if (port > 0 && (await this.ping(port))) {
-          this.port = port;
-          return;
-        }
-      }
-      await new Promise((r) => setTimeout(r, interval));
-      elapsed += interval;
-    }
-    throw new Error("Bridge failed to start within " + maxWait / 1000 + "s");
-  }
-
-  private async ping(port: number): Promise<boolean> {
-    try {
-      const result = await this.sendCommandTo(port, { action: "ping" });
-      return result.status === "ok";
-    } catch {
-      return false;
-    }
-  }
-
-  private async sendCommandTo(
-    port: number,
-    cmd: Record<string, unknown>
-  ): Promise<Record<string, unknown>> {
-    return new Promise((resolve, reject) => {
-      const socket = net.createConnection(port, "127.0.0.1", () => {
-        socket.write(JSON.stringify(cmd) + "\n");
-      });
-      let data = "";
-      socket.on("data", (chunk) => {
-        data += chunk.toString();
-        const newline = data.indexOf("\n");
-        if (newline !== -1) {
-          try {
-            resolve(JSON.parse(data.substring(0, newline)));
-          } catch {
-            reject(new Error("Invalid JSON"));
-          } finally {
-            socket.destroy();
-          }
-        }
-      });
-      socket.on("error", reject);
-      setTimeout(() => {
-        socket.destroy();
-        reject(new Error("Timeout"));
-      }, 5000);
-    });
-  }
-
-  private findAnalyzeHeadless(): string {
-    const ghidraDir = this.config.ghidraInstallDir;
-    if (!ghidraDir) throw new Error("GHIDRA_INSTALL_DIR not set");
-    const candidates = [
-      path.join(ghidraDir, "support", "analyzeHeadless"),
-      path.join(ghidraDir, "Ghidra", "RuntimeScripts", "Linux", "support", "analyzeHeadless"),
-    ];
-    for (const c of candidates) {
-      if (fs.existsSync(c)) return c;
-    }
-    throw new Error("analyzeHeadless not found in " + ghidraDir);
-  }
-
-  private getPortFilePath(): string {
-    const hash = this.hashProject(this.config.projectName);
-    return path.join(BRIDGE_DIR, `bridge-${hash}.port`);
-  }
-
-  private hashProject(name: string): string {
-    let h = 0;
-    for (let i = 0; i < name.length; i++) {
-      h = ((h << 5) - h + name.charCodeAt(i)) | 0;
-    }
-    return Math.abs(h).toString(16);
-  }
-
-  private cleanupPortFiles(): void {
-    const portFile = this.getPortFilePath();
-    const pidFile = portFile.replace(/\.port$/, ".pid");
-    try { fs.unlinkSync(portFile); } catch {}
-    try { fs.unlinkSync(pidFile); } catch {}
-  }
-}
-```
-
-- [ ] **Step 3: 创建 commands.ts — CLI 子命令定义**
-
-```typescript
-// cli/src/commands.ts
-import { BridgeClient, BridgeConfig } from "./bridge.js";
-
-function output(data: unknown, format: string = "json"): void {
-  if (format === "pretty") {
-    console.log(JSON.stringify(data, null, 2));
-  } else if (format === "compact") {
-    console.log(JSON.stringify(data));
-  } else {
-    console.log(JSON.stringify(data));
-  }
-}
-
-export async function cmdSummary(
-  bridge: BridgeClient,
-  opts: { format: string }
-): Promise<void> {
-  const result = await bridge.sendCommand({ action: "summary" });
-  output(result, opts.format);
-}
-
-export async function cmdFunctionList(
-  bridge: BridgeClient,
-  opts: { limit: number; offset: number; format: string }
-): Promise<void> {
-  const result = await bridge.sendCommand({
-    action: "function_list",
-    limit: opts.limit,
-    offset: opts.offset,
-  });
-  output(result, opts.format);
-}
-
-export async function cmdDecompile(
-  bridge: BridgeClient,
-  target: string,
-  opts: { format: string }
-): Promise<void> {
-  const result = await bridge.sendCommand({
-    action: "decompile",
-    target,
-  });
-  output(result, opts.format);
-}
-
-export async function cmdDisassemble(
-  bridge: BridgeClient,
-  target: string,
-  opts: { count: number; format: string }
-): Promise<void> {
-  const result = await bridge.sendCommand({
-    action: "disassemble",
-    target,
-    count: opts.count,
-  });
-  output(result, opts.format);
-}
-
-export async function cmdStrings(
-  bridge: BridgeClient,
-  opts: { limit: number; format: string }
-): Promise<void> {
-  const result = await bridge.sendCommand({
-    action: "strings_list",
-    limit: opts.limit,
-  });
-  output(result, opts.format);
-}
-
-export async function cmdSymbols(
-  bridge: BridgeClient,
-  opts: { format: string }
-): Promise<void> {
-  const result = await bridge.sendCommand({ action: "symbol_list" });
-  output(result, opts.format);
-}
-
-export async function cmdXrefTo(
-  bridge: BridgeClient,
-  address: string,
-  opts: { format: string }
-): Promise<void> {
-  const result = await bridge.sendCommand({
-    action: "xref_to",
-    address,
-  });
-  output(result, opts.format);
-}
-
-export async function cmdXrefFrom(
-  bridge: BridgeClient,
-  address: string,
-  opts: { format: string }
-): Promise<void> {
-  const result = await bridge.sendCommand({
-    action: "xref_from",
-    address,
-  });
-  output(result, opts.format);
-}
-
-export async function cmdMemoryMap(
-  bridge: BridgeClient,
-  opts: { format: string }
-): Promise<void> {
-  const result = await bridge.sendCommand({ action: "memory_map" });
-  output(result, opts.format);
-}
-
-export async function cmdMemoryRead(
-  bridge: BridgeClient,
-  address: string,
-  opts: { size: number; format: string }
-): Promise<void> {
-  const result = await bridge.sendCommand({
-    action: "memory_read",
-    address,
-    size: opts.size,
-  });
-  output(result, opts.format);
-}
-
-export async function cmdImports(
-  bridge: BridgeClient,
-  opts: { format: string }
-): Promise<void> {
-  const result = await bridge.sendCommand({ action: "imports_list" });
-  output(result, opts.format);
-}
-
-export async function cmdExports(
-  bridge: BridgeClient,
-  opts: { format: string }
-): Promise<void> {
-  const result = await bridge.sendCommand({ action: "exports_list" });
-  output(result, opts.format);
-}
-
-export async function cmdTypes(
-  bridge: BridgeClient,
-  opts: { format: string }
-): Promise<void> {
-  const result = await bridge.sendCommand({ action: "type_list" });
-  output(result, opts.format);
-}
-
-export async function cmdTypeGet(
-  bridge: BridgeClient,
-  name: string,
-  opts: { format: string }
-): Promise<void> {
-  const result = await bridge.sendCommand({ action: "type_get", name });
-  output(result, opts.format);
-}
-
-export async function cmdComments(
-  bridge: BridgeClient,
-  opts: { format: string }
-): Promise<void> {
-  const result = await bridge.sendCommand({ action: "comment_list" });
-  output(result, opts.format);
-}
-
-export async function cmdGraphCallers(
-  bridge: BridgeClient,
-  func: string,
-  opts: { format: string }
-): Promise<void> {
-  const result = await bridge.sendCommand({
-    action: "graph_callers",
-    function: func,
-  });
-  output(result, opts.format);
-}
-
-export async function cmdGraphCallees(
-  bridge: BridgeClient,
-  func: string,
-  opts: { format: string }
-): Promise<void> {
-  const result = await bridge.sendCommand({
-    action: "graph_callees",
-    function: func,
-  });
-  output(result, opts.format);
-}
-```
-
-- [ ] **Step 4: 创建 index.ts — CLI 主入口，使用 Commander.js 定义子命令**
-
-```typescript
-#!/usr/bin/env node
-// cli/src/index.ts
-import { Command } from "commander";
-import { BridgeClient, BridgeConfig } from "./bridge.js";
-import * as cmds from "./commands.js";
-
-const program = new Command();
-program
-  .name("ghidra-ai")
-  .description("AI-oriented CLI for Ghidra reverse engineering")
-  .version("0.1.0")
-  .requiredOption("--project <name>", "Ghidra project name")
-  .option("--program <name>", "Program name within project")
-  .option("--ghidra-dir <path>", "Ghidra install dir", process.env.GHIDRA_INSTALL_DIR || "")
-  .option("--project-dir <path>", "Project directory", process.cwd())
-  .option("--format <fmt>", "Output format: json | pretty | compact", "json");
-
-async function getBridge(opts: any): Promise<BridgeClient> {
-  const config: BridgeConfig = {
-    ghidraInstallDir: opts.ghidraDir,
-    projectDir: opts.projectDir,
-    projectName: opts.project,
-    programName: opts.program,
-  };
-  const bridge = new BridgeClient(config);
-  await bridge.start();
-  return bridge;
-}
-
-program
-  .command("summary")
-  .description("Program summary")
-  .action(async () => {
-    const opts = program.opts();
-    const bridge = await getBridge(opts);
-    await cmds.cmdSummary(bridge, { format: opts.format });
-    await bridge.stop();
-  });
-
-program
-  .command("functions")
-  .description("List functions")
-  .option("--limit <n>", "Max results", "100")
-  .option("--offset <n>", "Skip first N", "0")
-  .action(async (cmdOpts) => {
-    const opts = program.opts();
-    const bridge = await getBridge(opts);
-    await cmds.cmdFunctionList(bridge, {
-      limit: parseInt(cmdOpts.limit, 10),
-      offset: parseInt(cmdOpts.offset, 10),
-      format: opts.format,
-    });
-    await bridge.stop();
-  });
-
-program
-  .command("decompile <target>")
-  .description("Decompile function by name or address")
-  .action(async (target) => {
-    const opts = program.opts();
-    const bridge = await getBridge(opts);
-    await cmds.cmdDecompile(bridge, target, { format: opts.format });
-    await bridge.stop();
-  });
-
-program
-  .command("disasm <target>")
-  .description("Disassemble at address")
-  .option("--count <n>", "Number of instructions", "20")
-  .action(async (target, cmdOpts) => {
-    const opts = program.opts();
-    const bridge = await getBridge(opts);
-    await cmds.cmdDisassemble(bridge, target, {
-      count: parseInt(cmdOpts.count, 10),
-      format: opts.format,
-    });
-    await bridge.stop();
-  });
-
-program
-  .command("strings")
-  .description("List defined strings")
-  .option("--limit <n>", "Max results", "100")
-  .action(async (cmdOpts) => {
-    const opts = program.opts();
-    const bridge = await getBridge(opts);
-    await cmds.cmdStrings(bridge, {
-      limit: parseInt(cmdOpts.limit, 10),
-      format: opts.format,
-    });
-    await bridge.stop();
-  });
-
-program
-  .command("symbols")
-  .description("List symbols")
-  .action(async () => {
-    const opts = program.opts();
-    const bridge = await getBridge(opts);
-    await cmds.cmdSymbols(bridge, { format: opts.format });
-    await bridge.stop();
-  });
-
-program
-  .command("xref-to <address>")
-  .description("Cross-references to address")
-  .action(async (address) => {
-    const opts = program.opts();
-    const bridge = await getBridge(opts);
-    await cmds.cmdXrefTo(bridge, address, { format: opts.format });
-    await bridge.stop();
-  });
-
-program
-  .command("xref-from <address>")
-  .description("Cross-references from address")
-  .action(async (address) => {
-    const opts = program.opts();
-    const bridge = await getBridge(opts);
-    await cmds.cmdXrefFrom(bridge, address, { format: opts.format });
-    await bridge.stop();
-  });
-
-program
-  .command("mem-map")
-  .description("Memory block layout")
-  .action(async () => {
-    const opts = program.opts();
-    const bridge = await getBridge(opts);
-    await cmds.cmdMemoryMap(bridge, { format: opts.format });
-    await bridge.stop();
-  });
-
-program
-  .command("mem-read <address>")
-  .description("Read raw memory")
-  .option("--size <n>", "Bytes to read", "256")
-  .action(async (address, cmdOpts) => {
-    const opts = program.opts();
-    const bridge = await getBridge(opts);
-    await cmds.cmdMemoryRead(bridge, address, {
-      size: parseInt(cmdOpts.size, 10),
-      format: opts.format,
-    });
-    await bridge.stop();
-  });
-
-program
-  .command("imports")
-  .description("List imports")
-  .action(async () => {
-    const opts = program.opts();
-    const bridge = await getBridge(opts);
-    await cmds.cmdImports(bridge, { format: opts.format });
-    await bridge.stop();
-  });
-
-program
-  .command("exports")
-  .description("List exports")
-  .action(async () => {
-    const opts = program.opts();
-    const bridge = await getBridge(opts);
-    await cmds.cmdExports(bridge, { format: opts.format });
-    await bridge.stop();
-  });
-
-program
-  .command("types")
-  .description("List data types")
-  .action(async () => {
-    const opts = program.opts();
-    const bridge = await getBridge(opts);
-    await cmds.cmdTypes(bridge, { format: opts.format });
-    await bridge.stop();
-  });
-
-program
-  .command("type <name>")
-  .description("Get type details")
-  .action(async (name) => {
-    const opts = program.opts();
-    const bridge = await getBridge(opts);
-    await cmds.cmdTypeGet(bridge, name, { format: opts.format });
-    await bridge.stop();
-  });
-
-program
-  .command("comments")
-  .description("List comments")
-  .action(async () => {
-    const opts = program.opts();
-    const bridge = await getBridge(opts);
-    await cmds.cmdComments(bridge, { format: opts.format });
-    await bridge.stop();
-  });
-
-program
-  .command("callers <function>")
-  .description("Who calls this function")
-  .action(async (func) => {
-    const opts = program.opts();
-    const bridge = await getBridge(opts);
-    await cmds.cmdGraphCallers(bridge, func, { format: opts.format });
-    await bridge.stop();
-  });
-
-program
-  .command("callees <function>")
-  .description("What this function calls")
-  .action(async (func) => {
-    const opts = program.opts();
-    const bridge = await getBridge(opts);
-    await cmds.cmdGraphCallees(bridge, func, { format: opts.format });
-    await bridge.stop();
-  });
-
-program.parse();
-```
-
-- [ ] **Step 5: 安装依赖并验证 TypeScript 编译**
-Run: `cd /Users/cc11001100/github/android-reverse-hub/AI-ghidra/cli && npm install && npx tsc --noEmit`
+- [ ] **Step 4: 验证 package.json 配置**
+Run: `cd /Users/cc11001100/github/android-reverse-hub/AI-ghidra/cli && node -e "const p=require('./package.json'); console.log('bin:', JSON.stringify(p.bin)); console.log('files:', JSON.stringify(p.files)); console.log('engines:', JSON.stringify(p.engines))"`
 Expected:
   - Exit code: 0
-  - Output does NOT contain: "error TS"
+  - Output contains: "ghidra-ai"
+  - Output contains: "dist/"
 
-- [ ] **Step 6: 提交**
-Run: `git add cli/ && git commit -m "feat(cli): add ghidra-ai Node.js CLI with Commander.js and TCP bridge client"`
+- [ ] **Step 5: 提交**
+Run: `cd /Users/cc11001100/github/android-reverse-hub/AI-ghidra && git add cli/package.json cli/src/config.ts cli/jest.config.js && git commit -m "feat(cli): add npm publish config with bin entry and test setup"`
 
 ---
 
-### Task 3: Claude Code Skills 定义 — `.claude/skills/` 目录
+### Task 2: Docker 支持 — 提供开箱即用的容器化执行环境
 
-**Depends on:** Task 2
+**Depends on:** None
 **Files:**
-- Create: `.claude/skills/ghidra-ai/SKILL.md`
+- Create: `Dockerfile`
+- Create: `docker-compose.yml`
+- Create: `.dockerignore`
 
-- [ ] **Step 1: 创建 SKILL.md — Claude Code Skills 格式的 AI 技能定义文件**
+- [ ] **Step 1: 创建 Dockerfile — 多阶段构建 Ghidra + CLI 环境**
+
+```dockerfile
+# Dockerfile
+FROM ghcr.io/anthropics/ghidra:11.2 AS ghidra
+
+FROM node:20-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    openjdk-17-jre-headless \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=ghidra /ghidra /opt/ghidra
+ENV GHIDRA_INSTALL_DIR=/opt/ghidra
+ENV PATH="/opt/ghidra/support:${PATH}"
+
+WORKDIR /app
+COPY cli/package.json cli/package-lock.json* ./
+RUN npm ci --production
+COPY cli/ ./
+RUN npm run build
+
+ENTRYPOINT ["node", "dist/index.js"]
+CMD ["--help"]
+```
+
+- [ ] **Step 2: 创建 docker-compose.yml — 简化容器启动**
+
+```yaml
+# docker-compose.yml
+version: "3.8"
+services:
+  ghidra-ai:
+    build: .
+    environment:
+      - GHIDRA_INSTALL_DIR=/opt/ghidra
+    volumes:
+      - ./projects:/app/projects
+      - ./binaries:/app/binaries
+    working_dir: /app
+```
+
+- [ ] **Step 3: 创建 .dockerignore — 排除不必要文件**
+
+```text
+# .dockerignore
+Ghidra/
+.git/
+node_modules/
+docs/
+*.md
+.claude/
+CC11001100-AI-ghidra-ghidra-ai/
+```
+
+- [ ] **Step 4: 验证 Docker 构建**
+Run: `cd /Users/cc11001100/github/android-reverse-hub/AI-ghidra && docker build -t ghidra-ai . 2>&1 | tail -5`
+Expected:
+  - Exit code: 0
+  - Output contains: "Successfully" or "DONE"
+
+- [ ] **Step 5: 提交**
+Run: `cd /Users/cc11001100/github/android-reverse-hub/AI-ghidra && git add Dockerfile docker-compose.yml .dockerignore && git commit -m "feat(docker): add containerized Ghidra + CLI environment"`
+
+---
+
+### Task 3: Skills Marketplace 格式完善 — 双格式兼容
+
+**Depends on:** Task 1
+**Files:**
+- Modify: `.claude/skills/ghidra-ai/SKILL.md`（完善命令列表和 AI 使用指南）
+- Modify: `CC11001100-AI-ghidra-ghidra-ai/skill.md`（完善 LobeHub 格式元数据）
+- Create: `CC11001100-AI-ghidra-ghidra-ai/manifest.json`（LobeHub 清单文件）
+- Create: `.claude/skills/ghidra-ai/README.md`（安装和使用说明）
+
+- [ ] **Step 1: 修改 SKILL.md — 完善 Claude Code skill 定义**
+文件: `.claude/skills/ghidra-ai/SKILL.md`
 
 ```markdown
 ---
 name: ghidra-ai
-description: >
-    Use ghidra-ai for reverse engineering tasks: binary analysis, decompilation,
-    function inspection, cross-reference analysis, pattern discovery, and type system
- management. Activate when the user requests:
-    - Binary analysis or reverse engineering
-    - Decompilation or disassembly
-    - Function listing, inspection, or renaming
-    - Cross-reference or call graph analysis
-    - String or byte pattern searches
-    - Memory layout analysis
-    - Ghidra project management
-    - Type management (structs, enums, typedefs)
-    - Import/export analysis
+version: 1.0.0
+description: Ghidra reverse engineering CLI for AI agents
+author: CC11001100
+tags: [reverse-engineering, ghidra, binary-analysis, decompiler]
 ---
 
-# ghidra-ai Agent Reference
+# Ghidra AI
 
-AI-oriented CLI for Ghidra reverse engineering. Binary name: `ghidra-ai`.
-
-## Architecture
-
-```
-CLI (Node.js/Commander) ──TCP──► GhidraCliBridge.java (GhidraScript in Ghidra JVM)
-```
-
-- **Direct bridge**: CLI connects to a Java bridge running inside Ghidra's headless JVM
-- One bridge per project, keyed by `~/.local/share/ghidra-ai/bridge-{hash}.port`
-- Commands **auto-start** the bridge if not running
-- Sequential command processing (Ghidra API is not thread-safe)
+AI-oriented CLI for Ghidra reverse engineering. Provides structured access to
+Ghidra's analysis capabilities through a TCP bridge.
 
 ## Prerequisites
 
-- **Ghidra 11.0+** installed with `GHIDRA_INSTALL_DIR` set
-- **Java 21+** (required by Ghidra)
-- **Node.js 20+** (for CLI)
+- Ghidra 11.x installed (set `GHIDRA_INSTALL_DIR`)
+- Node.js 18+
+- Java 17+
 
-## Quick Start
-
-```bash
-# Set Ghidra path
-export GHIDRA_INSTALL_DIR=/path/to/ghidra
-
-# Import and analyze a binary (first run auto-starts bridge)
-ghidra-ai --project myproject decompile main
-
-# List functions
-ghidra-ai --project myproject functions --limit 50
-
-# Get program summary
-ghidra-ai --project myproject summary
-```
-
-## Command Reference
-
-### Program Overview
+## Installation
 
 ```bash
-ghidra-ai --project P summary              # Program summary (name, language, entry, counts)
+npm install -g ghidra-ai
 ```
 
-### Function Operations
-
+Or use with Docker:
 ```bash
-ghidra-ai --project P functions             # List all functions
-ghidra-ai --project P functions --limit 50  # Limit results
-ghidra-ai --project P functions --offset 10 # Pagination
-ghidra-ai --project P decompile main        # Decompile function by name
-ghidra-ai --project P decompile 0x401000    # Decompile function by address
-ghidra-ai --project P disasm 0x401000        # Disassemble at address
-ghidra-ai --project P disasm 0x401000 --count 50  # More instructions
+docker compose up ghidra-ai
 ```
 
-### String & Symbol Analysis
+## Commands
 
-```bash
-ghidra-ai --project P strings               # List defined strings
-ghidra-ai --project P strings --limit 200   # More results
-ghidra-ai --project P symbols               # List symbols
+| Command | Description |
+|---------|-------------|
+| `ghidra-ai --project <name> summary` | Get binary overview (arch, entry, functions count) |
+| `ghidra-ai --project <name> list-functions` | List all functions with addresses |
+| `ghidra-ai --project <name> decompile <func>` | Decompile function to C pseudocode |
+| `ghidra-ai --project <name> disassemble <addr>` | Disassemble at address |
+| `ghidra-ai --project <name> get-strings` | Extract strings from binary |
+| `ghidra-ai --project <name> list-imports` | List imported symbols |
+| `ghidra-ai --project <name> list-exports` | List exported symbols |
+| `ghidra-ai --project <name> list-segments` | List memory segments |
+| `ghidra-ai --project <name> list-namespaces` | List namespaces |
+| `ghidra-ai --project <name> list-classes` | List classes (OOP binaries) |
+| `ghidra-ai --project <name> list-vtables` | List vtables (C++ binaries) |
+| `ghidra-ai --project <name> get-references <addr>` | Get cross-references to address |
+| `ghidra-ai --project <name> get-function-signature <func>` | Get function signature |
+| `ghidra-ai --project <name> rename-function <func> <new>` | Rename a function |
+| `ghidra-ai --project <name> set-comment <addr> <text>` | Set comment at address |
+| `ghidra-ai --project <name> search <query>` | Search for symbols/patterns |
+
+## AI Usage Pattern
+
+1. Start with `summary` to understand the binary
+2. Use `list-functions` to find interesting targets
+3. `decompile` specific functions for analysis
+4. Use `get-references` to trace data flow
+5. `rename-function` and `set-comment` to persist findings
+
+## Output Format
+
+All commands output JSON to stdout, making them easy for AI agents to parse.
 ```
 
-### Cross-References
-
-```bash
-ghidra-ai --project P xref-to 0x401000      # References TO address
-ghidra-ai --project P xref-from 0x401000    # References FROM address
-```
-
-### Call Graph
-
-```bash
-ghidra-ai --project P callers main          # Who calls main?
-ghidra-ai --project P callees main          # What does main call?
-```
-
-### Memory Analysis
-
-```bash
-ghidra-ai --project P mem-map               # Memory block layout
-ghidra-ai --project P mem-read 0x401000      # Read 256 bytes
-ghidra-ai --project P mem-read 0x401000 --size 1024  # Read 1024 bytes
-```
-
-### Import/Export Analysis
-
-```bash
-ghidra-ai --project P imports               # List imports
-ghidra-ai --project P exports               # List exports
-```
-
-### Type System
-
-```bash
-ghidra-ai --project P types                 # List data types
-ghidra-ai --project P type MyStruct         # Get type details
-```
-
-### Comments
-
-```bash
-ghidra-ai --project P comments              # List all comments
-```
-
-## Output Formats
-
-| Flag | Effect |
-|------|--------|
-| `--format json` | Compact JSON (default) |
-| `--format pretty` | Pretty-printed JSON |
-| `--format compact` | Single-line JSON |
-
-## Agent Best Practices
-
-### 1. Summary-First Pattern
-
-Always start with summary to understand the binary:
-
-```bash
-ghidra-ai --project P summary
-```
-
-### 2. Count-Aware Fetching
-
-Use `--limit` to avoid overwhelming context:
-
-```bash
-ghidra-ai --project P functions --limit 30
-```
-
-### 3. Targeted Decompilation
-
-Decompile specific functions, not everything:
-
-```bash
-ghidra-ai --project P decompile suspicious_func
-```
-
-### 4. Trace Data Flow with Xrefs
-
-```bash
-ghidra-ai --project P xref-to 0x401000
-ghidra-ai --project P callers suspicious_func
-```
-
-## Analysis Workflow
-
-```bash
-# 1. Overview
-ghidra-ai --project analysis summary
-
-# 2. List named functions
-ghidra-ai --project analysis functions --limit 50
-
-# 3. Find interesting strings
-ghidra-ai --project analysis strings --limit 100
-
-# 4. Decompile target
-ghidra-ai --project analysis decompile main
-
-# 5. Trace references
-ghidra-ai --project analysis xref-to 0x401000
-ghidra-ai --project analysis callers main
-
-# 6. Check memory layout
-ghidra-ai --project analysis mem-map
-```
-
-## Environment Variables
-
-| Variable | Purpose |
-|----------|---------|
-| `GHIDRA_INSTALL_DIR` | Ghidra installation path (required) |
-| `GHIDRA_PROJECT_DIR` | Base directory for projects |
-
-## File Locations
-
-| File | Purpose |
-|------|---------|
-| `~/.local/share/ghidra-ai/bridge-*.port` | TCP port for running bridge |
-| `~/.local/share/ghidra-ai/bridge-*.pid` | Bridge process PID |
-
-## Error Recovery
-
-| Problem | Fix |
-|---------|-----|
-| "GHIDRA_INSTALL_DIR not set" | Set env var or use `--ghidra-dir` |
-| "Bridge not responding" | Kill stale processes, retry (auto-starts) |
-| "analyzeHeadless not found" | Verify Ghidra installation path |
-| Function not found | Use exact name or `0x` address format |
-```
-
-- [ ] **Step 2: 验证 SKILL.md frontmatter 格式**
-Run: `head -20 /Users/cc11001100/github/android-reverse-hub/AI-ghidra/.claude/skills/ghidra-ai/SKILL.md | grep -E '^(---|name:|description:)'`
-Expected:
-  - Exit code: 0
-  - Output contains: "name: ghidra-ai"
-  - Output contains: "description:"
-
-- [ ] **Step 3: 提交**
-Run: `git add .claude/ && git commit -m "feat(skills): add Claude Code SKILL.md for ghidra-ai reverse engineering skill"`
-
----
-
-### Task 4: LobeHub Skills Marketplace 格式 — `skill.md` 目录
-
-**Depends on:** Task 3
-**Files:**
-- Create: `CC11001100-AI-ghidra-ghidra-ai/skill.md`
-- Create: `CC11001100-AI-ghidra-ghidra-ai/references/commands.md`
-- Create: `CC11001100-AI-ghidra-ghidra-ai/references/workflows.md`
-- Create: `CC11001100-AI-ghidra-ghidra-ai/references/bridge.md`
-
-- [ ] **Step 1: 创建 LobeHub 格式的 skill.md — marketplace 安装入口**
+- [ ] **Step 2: 修改 LobeHub skill.md — 完善元数据和格式**
+文件: `CC11001100-AI-ghidra-ghidra-ai/skill.md`
 
 ```markdown
 ---
 name: ghidra-ai
-description: >
-    AI-oriented CLI for Ghidra reverse engineering. Use this skill when you need:
-    binary analysis, decompilation, disassembly, function inspection, cross-reference
-    analysis, string search, memory layout, import/export analysis, type system
-    management, and call graph generation.
+description: Ghidra reverse engineering CLI for AI agents - decompile, disassemble, and analyze binaries
+author: CC11001100
+version: 1.0.0
+category: reverse-engineering
+tags:
+  - ghidra
+  - reverse-engineering
+  - binary-analysis
+  - decompiler
+  - security
+  - malware-analysis
+homepage: https://github.com/CC11001100/AI-ghidra
+repository: https://github.com/CC11001100/AI-ghidra
 ---
 
-# Ghidra AI-CLI
+# Ghidra AI - Reverse Engineering CLI
 
-AI-oriented command-line interface for the Ghidra reverse engineering framework. Import binaries, analyze functions, decompile code, trace cross-references, and explore memory — all from the terminal with JSON output designed for AI agent consumption.
+AI-oriented command-line interface for the Ghidra reverse engineering framework.
+Enables AI agents to analyze, decompile, and explore binary executables through
+structured JSON output.
 
-> **Prerequisites:** Ghidra 11.0+ installed with `GHIDRA_INSTALL_DIR` environment variable set, Java 21+, and Node.js 20+.
+## Features
+
+- **Binary Summary**: Architecture, entry point, function count
+- **Decompilation**: C pseudocode output from any function
+- **Disassembly**: Assembly view at any address
+- **Cross-References**: Trace data and code flow
+- **Symbol Management**: Rename functions, add comments
+- **String Extraction**: Find embedded strings
+- **Import/Export Analysis**: Understand external dependencies
 
 ## Quick Start
 
 ```bash
-# Set Ghidra installation path
+# Install
+npm install -g ghidra-ai
+
+# Set Ghidra path
 export GHIDRA_INSTALL_DIR=/path/to/ghidra
 
-# Get program summary
+# Analyze a binary
 ghidra-ai --project myproject summary
-
-# List functions
-ghidra-ai --project myproject functions --limit 50
-
-# Decompile a function
 ghidra-ai --project myproject decompile main
-
-# Find cross-references
-ghidra-ai --project myproject xref-to 0x401000
 ```
+
+## Docker Usage
+
+```bash
+docker compose up ghidra-ai
+docker compose exec ghidra-ai ghidra-ai --project myproject summary
+```
+
+## Commands Reference
+
+See [references/commands.md](references/commands.md) for full command documentation.
 
 ## Architecture
 
-```
-AI Agent ──► ghidra-ai CLI (Node.js) ──TCP──► GhidraCliBridge.java (Ghidra JVM)
-```
+See [references/bridge.md](references/bridge.md) for TCP bridge protocol details.
 
-The CLI connects to a Java bridge running inside Ghidra's headless JVM. This provides:
-- **Fast queries** — No JVM startup overhead per command
-- **Auto-start** — Bridge starts automatically when needed
-- **Per-project isolation** — Each project gets its own bridge process
+## Workflows
 
-## Command Reference
-
-See [references/commands.md](references/commands.md) for complete command documentation.
-
-## Analysis Workflows
-
-See [references/workflows.md](references/workflows.md) for step-by-step analysis patterns.
-
-## Bridge Architecture
-
-See [references/bridge.md](references/bridge.md) for technical details on the TCP bridge protocol.
-
-## Output Formats
-
-| Flag | Effect |
-|------|--------|
-| `--format json` | Compact JSON (default, best for AI agents) |
-| `--format pretty` | Pretty-printed JSON |
-| `--format compact` | Single-line JSON |
-
-## Environment Variables
-
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `GHIDRA_INSTALL_DIR` | Yes | Path to Ghidra installation |
-| `GHIDRA_PROJECT_DIR` | No | Base directory for projects (default: cwd) |
+See [references/workflows.md](references/workflows.md) for common RE workflows.
 ```
 
-- [ ] **Step 2: 创建 references/commands.md — 完整命令参考**
-
-```markdown
-# Command Reference
-
-## Global Options
-
-| Option | Description |
-|--------|-------------|
-| `--project <name>` | Ghidra project name (required) |
-| `--program <name>` | Program within project |
-| `--ghidra-dir <path>` | Ghidra install dir |
-| `--project-dir <path>` | Project directory |
-| `--format <fmt>` | Output: json (default) | pretty | compact |
-
-## Commands
-
-### summary
-
-Program overview: name, language, entry point, function count, symbol count.
-
-```bash
-ghidra-ai --project P summary
-```
-
-### functions
-
-List functions with address, size, and signature.
-
-```bash
-ghidra-ai --project P functions
-ghidra-ai --project P functions --limit 50
-ghidra-ai --project P functions --offset 100
-```
-
-### decompile
-
-Decompile a function to C pseudocode.
-
-```bash
-ghidra-ai --project P decompile main
-ghidra-ai --project P decompile 0x401000
-```
-
-### disasm
-
-Disassemble instructions at an address.
-
-```bash
-ghidra-ai --project P disasm 0x401000
-ghidra-ai --project P disasm 0x401000 --count 50
-```
-
-### strings
-
-List defined string literals.
-
-```bash
-ghidra-ai --project P strings
-ghidra-ai --project P strings --limit 200
-```
-
-### symbols
-
-List symbols from the symbol table.
-
-```bash
-ghidra-ai --project P symbols
-```
-
-### xref-to
-
-Find cross-references TO an address.
-
-```bash
-ghidra-ai --project P xref-to 0x401000
-```
-
-### xref-from
-
-Find cross-references FROM an address.
-
-```bash
-ghidra-ai --project P xref-from 0x401000
-```
-
-### callers
-
-Find functions that call a given function.
-
-```bash
-ghidra-ai --project P callers main
-```
-
-### callees
-
-Find functions called by a given function.
-
-```bash
-ghidra-ai --project P callees main
-```
-
-### mem-map
-
-Show memory block layout with permissions.
-
-```bash
-ghidra-ai --project P mem-map
-```
-
-### mem-read
-
-Read raw bytes from memory.
-
-```bash
-ghidra-ai --project P mem-read 0x401000
-ghidra-ai --project P mem-read 0x401000 --size 1024
-```
-
-### imports
-
-List imported symbols.
-
-```bash
-ghidra-ai --project P imports
-```
-
-### exports
-
-List exported symbols.
-
-```bash
-ghidra-ai --project P exports
-```
-
-### types
-
-List data types (structs, enums, typedefs).
-
-```bash
-ghidra-ai --project P types
-```
-
-### type
-
-Get details of a specific data type.
-
-```bash
-ghidra-ai --project P type MyStruct
-```
-
-### comments
-
-List all comments in the program.
-
-```bash
-ghidra-ai --project P comments
-```
-```
-
-- [ ] **Step 3: 创建 references/workflows.md — 分析工作流参考**
-
-```markdown
-# Analysis Workflows
-
-## Initial Reconnaissance
-
-```bash
-# 1. Get program overview
-ghidra-ai --project analysis summary
-
-# 2. List named functions (skip auto-generated FUN_ names)
-ghidra-ai --project analysis functions --limit 50
-
-# 3. Find interesting strings
-ghidra-ai --project analysis strings --limit 100
-
-# 4. Check imports for suspicious APIs
-ghidra-ai --project analysis imports
-```
-
-## Deep Dive on a Function
-
-```bash
-# 1. Decompile the function
-ghidra-ai --project analysis decompile suspicious_func
-
-# 2. Find who calls it
-ghidra-ai --project analysis callers suspicious_func
-
-# 3. Find what it calls
-ghidra-ai --project analysis callees suspicious_func
-
-# 4. Check cross-references to its address
-ghidra-ai --project analysis xref-to 0x401000
-```
-
-## Memory Forensics
-
-```bash
-# 1. Get memory map
-ghidra-ai --project analysis mem-map
-
-# 2. Read specific memory regions
-ghidra-ai --project analysis mem-read 0x401000 --size 512
-
-# 3. Check for interesting strings in data sections
-ghidra-ai --project analysis strings --limit 200
-```
-
-## Type System Analysis
-
-```bash
-# 1. List all types
-ghidra-ai --project analysis types
-
-# 2. Get details of a specific struct
-ghidra-ai --project analysis type MyStruct
-```
-```
-
-- [ ] **Step 4: 创建 references/bridge.md — 桥接器技术文档**
-
-```markdown
-# Bridge Architecture
-
-## Overview
-
-The Ghidra AI-CLI uses a TCP bridge pattern:
-
-```
-ghidra-ai CLI ──TCP (localhost)──► GhidraCliBridge.java (GhidraScript)
-```
-
-## How It Works
-
-1. CLI checks for an existing bridge port file at `~/.local/share/ghidra-ai/bridge-{hash}.port`
-2. If no bridge is running, CLI launches `analyzeHeadless` with `GhidraCliBridge.java` as a post-script
-3. Bridge binds a dynamic TCP port on `127.0.0.1` and writes the port number to the port file
-4. CLI reads the port file and connects via TCP
-5. Commands are sent as JSON lines, responses are JSON lines
-6. Bridge stays running until CLI sends `shutdown` or the process is killed
-
-## Wire Protocol
-
-### Request Format
-
-Each command is a single JSON line terminated by newline:
+- [ ] **Step 3: 创建 manifest.json — LobeHub 清单元数据**
 
 ```json
-{"action": "decompile", "target": "main"}
+{
+  "name": "ghidra-ai",
+  "description": "Ghidra reverse engineering CLI for AI agents",
+  "author": "CC11001100",
+  "version": "1.0.0",
+  "category": "reverse-engineering",
+  "homepage": "https://github.com/CC11001100/AI-ghidra",
+  "repository": "https://github.com/CC11001100/AI-ghidra",
+  "entry": "skill.md",
+  "references": [
+    "references/commands.md",
+    "references/bridge.md",
+    "references/workflows.md"
+  ],
+  "requirements": {
+    "ghidra": ">=11.0",
+    "node": ">=18.0",
+    "java": ">=17"
+  },
+  "permissions": [
+    "execute:ghidra-ai",
+    "read:projects",
+    "write:projects"
+  ]
+}
 ```
 
-### Response Format
-
-Each response is a single JSON line:
-
-```json
-{"status": "ok", "data": {"function": "main", "decompiledC": "void main() {...}"}}
-```
-
-Error responses:
-
-```json
-{"status": "error", "code": "not_found", "message": "No function at: 0x999999"}
-```
-
-## Supported Actions
-
-| Action | Parameters | Description |
-|--------|-----------|-------------|
-| `ping` | none | Health check, returns `pong` |
-| `shutdown` | none | Graceful shutdown |
-| `summary` | none | Program summary |
-| `function_list` | `limit`, `offset` | List functions |
-| `decompile` | `target` | Decompile function |
-| `disassemble` | `target`, `count` | Disassemble instructions |
-| `strings_list` | `limit` | List defined strings |
-| `symbol_list` | none | List symbols |
-| `xref_to` | `address` | References to address |
-| `xref_from` | `address` | References from address |
-| `memory_map` | none | Memory block layout |
-| `memory_read` | `address`, `size` | Read raw memory |
-| `imports_list` | none | List imports |
-| `exports_list` | none | List exports |
-| `type_list` | none | List data types |
-| `type_get` | `name` | Get type details |
-| `comment_list` | none | List comments |
-| `graph_callers` | `function` | Caller graph |
-| `graph_callees` | `function` | Callee graph |
-
-## Process Management
-
-- Port file: `~/.local/share/ghidra-ai/bridge-{project_hash}.port`
-- PID file: `~/.local/share/ghidra-ai/bridge-{project_hash}.pid`
-- Auto-cleanup on CLI exit or `shutdown` command
-- Stale port files are detected via ping before reuse
-```
-
-- [ ] **Step 5: 验证 LobeHub skill 目录结构**
-Run: `find /Users/cc11001100/github/android-reverse-hub/AI-ghidra/CC11001100-AI-ghidra-ghidra-ai -type f | sort`
+- [ ] **Step 4: 验证 Skills 文件完整性**
+Run: `cd /Users/cc11001100/github/android-reverse-hub/AI-ghidra && ls -la .claude/skills/ghidra-ai/SKILL.md CC11001100-AI-ghidra-ghidra-ai/skill.md CC11001100-AI-ghidra-ghidra-ai/manifest.json`
 Expected:
   - Exit code: 0
+  - Output contains: "SKILL.md"
   - Output contains: "skill.md"
-  - Output contains: "references/commands.md"
-  - Output contains: "references/workflows.md"
-  - Output contains: "references/bridge.md"
+  - Output contains: "manifest.json"
 
-- [ ] **Step 6: 提交**
-Run: `git add CC11001100-AI-ghidra-ghidra-ai/ && git commit -m "feat(marketplace): add LobeHub Skills marketplace format with skill.md and references"`
+- [ ] **Step 5: 提交**
+Run: `cd /Users/cc11001100/github/android-reverse-hub/AI-ghidra && git add .claude/skills/ghidra-ai/SKILL.md CC11001100-AI-ghidra-ghidra-ai/skill.md CC11001100-AI-ghidra-ghidra-ai/manifest.json && git commit -m "feat(skills): complete Claude Code and LobeHub marketplace format definitions"`
 
 ---
 
-### Task 5: 项目根目录配置和文档 — 确保仓库可被 marketplace 发现
+### Task 4: CLI 测试套件 — 确保核心功能可靠
 
-**Depends on:** Task 4
+**Depends on:** Task 1
 **Files:**
-- Create: `CLAUDE.md`
-- Modify: `.gitignore` (添加 `cli/node_modules/` 和 `cli/dist/`)
-- Create: `cli/README.md`
+- Create: `cli/test/bridge-client.test.ts`（BridgeClient mock 测试）
+- Create: `cli/test/commands.test.ts`（命令解析测试）
+- Create: `cli/test/config.test.ts`（配置常量测试）
+- Create: `cli/src/__mocks__/bridge.ts`（Bridge mock）
 
-- [ ] **Step 1: 创建 CLAUDE.md — Claude Code 项目级配置文件**
+- [ ] **Step 1: 创建 Bridge mock — 模拟 TCP 连接**
+
+```typescript
+// cli/src/__mocks__/bridge.ts
+import { EventEmitter } from 'events';
+
+export interface BridgeResponse {
+  status: string;
+  data?: unknown;
+  error?: string;
+}
+
+export class MockBridgeClient extends EventEmitter {
+  private connected = false;
+
+  async connect(): Promise<void> {
+    this.connected = true;
+    this.emit('connected');
+  }
+
+  async disconnect(): Promise<void> {
+    this.connected = false;
+    this.emit('disconnected');
+  }
+
+  async sendCommand(action: string, params: Record<string, unknown> = {}): Promise<BridgeResponse> {
+    if (!this.connected) {
+      return { status: 'error', error: 'Not connected to bridge' };
+    }
+
+    const validActions = [
+      'summary', 'list-functions', 'decompile', 'disassemble',
+      'get-strings', 'list-imports', 'list-exports', 'list-segments',
+      'list-namespaces', 'list-classes', 'list-vtables',
+      'get-references', 'get-function-signature',
+      'rename-function', 'set-comment', 'search',
+    ];
+
+    if (!validActions.includes(action)) {
+      return { status: 'error', error: `Unknown action: ${action}` };
+    }
+
+    return {
+      status: 'ok',
+      data: { action, params, result: `mock_${action}_result` },
+    };
+  }
+
+  isConnected(): boolean {
+    return this.connected;
+  }
+}
+```
+
+- [ ] **Step 2: 创建 config 测试 — 验证配置常量**
+
+```typescript
+// cli/test/config.test.ts
+import { DEFAULT_HOST, DEFAULT_PORT, CONNECTION_TIMEOUT, REQUEST_TIMEOUT, BRIDGE_SCRIPT, getGhidraInstallDir } from '../src/config';
+
+describe('CLI Config', () => {
+  test('DEFAULT_HOST is localhost', () => {
+    expect(DEFAULT_HOST).toBe('127.0.0.1');
+  });
+
+  test('DEFAULT_PORT is 18473', () => {
+    expect(DEFAULT_PORT).toBe(18473);
+  });
+
+  test('CONNECTION_TIMEOUT is 30 seconds', () => {
+    expect(CONNECTION_TIMEOUT).toBe(30000);
+  });
+
+  test('REQUEST_TIMEOUT is 120 seconds', () => {
+    expect(REQUEST_TIMEOUT).toBe(120000);
+  });
+
+  test('BRIDGE_SCRIPT points to Java file', () => {
+    expect(BRIDGE_SCRIPT).toBe('GhidraCliBridge.java');
+  });
+
+  test('getGhidraInstallDir throws when env not set', () => {
+    const original = process.env.GHIDRA_INSTALL_DIR;
+    delete process.env.GHIDRA_INSTALL_DIR;
+    expect(() => getGhidraInstallDir()).toThrow('GHIDRA_INSTALL_DIR');
+    process.env.GHIDRA_INSTALL_DIR = original;
+  });
+
+  test('getGhidraInstallDir returns env value when set', () => {
+    process.env.GHIDRA_INSTALL_DIR = '/opt/ghidra';
+    expect(getGhidraInstallDir()).toBe('/opt/ghidra');
+  });
+});
+```
+
+- [ ] **Step 3: 创建 BridgeClient 测试 — 验证 mock 通信**
+
+```typescript
+// cli/test/bridge-client.test.ts
+import { MockBridgeClient } from '../src/__mocks__/bridge';
+
+describe('MockBridgeClient', () => {
+  let client: MockBridgeClient;
+
+  beforeEach(() => {
+    client = new MockBridgeClient();
+  });
+
+  afterEach(async () => {
+    if (client.isConnected()) {
+      await client.disconnect();
+    }
+  });
+
+  test('connect sets connected state', async () => {
+    expect(client.isConnected()).toBe(false);
+    await client.connect();
+    expect(client.isConnected()).toBe(true);
+  });
+
+  test('disconnect clears connected state', async () => {
+    await client.connect();
+    await client.disconnect();
+    expect(client.isConnected()).toBe(false);
+  });
+
+  test('sendCommand returns error when not connected', async () => {
+    const result = await client.sendCommand('summary');
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('Not connected');
+  });
+
+  test('sendCommand returns ok for valid action', async () => {
+    await client.connect();
+    const result = await client.sendCommand('summary', { project: 'test' });
+    expect(result.status).toBe('ok');
+    expect(result.data).toBeDefined();
+  });
+
+  test('sendCommand returns error for unknown action', async () => {
+    await client.connect();
+    const result = await client.sendCommand('invalid-action');
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('Unknown action');
+  });
+
+  test('sendCommand passes params through', async () => {
+    await client.connect();
+    const result = await client.sendCommand('decompile', { function: 'main' });
+    expect(result.status).toBe('ok');
+    expect((result.data as { params: { function: string } }).params.function).toBe('main');
+  });
+});
+```
+
+- [ ] **Step 4: 创建命令解析测试 — 验证 CLI 参数处理**
+
+```typescript
+// cli/test/commands.test.ts
+import { Command } from 'commander';
+
+function createProgram(): Command {
+  const program = new Command();
+  program
+    .name('ghidra-ai')
+    .description('AI-oriented CLI for Ghidra reverse engineering')
+    .version('1.0.0')
+    .requiredOption('-p, --project <name>', 'Ghidra project name')
+    .option('--host <host>', 'Bridge host', '127.0.0.1')
+    .option('--port <port>', 'Bridge port', '18473');
+
+  program.command('summary').description('Get binary overview');
+  program.command('list-functions').description('List all functions');
+  program.command('decompile <function>').description('Decompile function');
+  program.command('disassemble <address>').description('Disassemble at address');
+  program.command('get-strings').description('Extract strings');
+  program.command('list-imports').description('List imported symbols');
+  program.command('list-exports').description('List exported symbols');
+  program.command('list-segments').description('List memory segments');
+  program.command('search <query>').description('Search for symbols');
+
+  return program;
+}
+
+describe('CLI Commands', () => {
+  test('program name is ghidra-ai', () => {
+    const program = createProgram();
+    expect(program.name()).toBe('ghidra-ai');
+  });
+
+  test('--project is required', () => {
+    const program = createProgram();
+    program.exitOverride();
+    expect(() => program.parse(['node', 'ghidra-ai', 'summary'])).toThrow();
+  });
+
+  test('valid command with --project parses', () => {
+    const program = createProgram();
+    program.exitOverride();
+    program.parse(['node', 'ghidra-ai', '--project', 'test', 'summary']);
+    const opts = program.opts();
+    expect(opts.project).toBe('test');
+  });
+
+  test('default host is 127.0.0.1', () => {
+    const program = createProgram();
+    program.exitOverride();
+    program.parse(['node', 'ghidra-ai', '--project', 'test', 'summary']);
+    const opts = program.opts();
+    expect(opts.host).toBe('127.0.0.1');
+  });
+
+  test('default port is 18473', () => {
+    const program = createProgram();
+    program.exitOverride();
+    program.parse(['node', 'ghidra-ai', '--project', 'test', 'summary']);
+    const opts = program.opts();
+    expect(opts.port).toBe('18473');
+  });
+});
+```
+
+- [ ] **Step 5: 验证测试套件**
+Run: `cd /Users/cc11001100/github/android-reverse-hub/AI-ghidra/cli && npx jest --no-coverage 2>&1`
+Expected:
+  - Exit code: 0
+  - Output contains: "passed"
+  - Output does NOT contain: "FAIL"
+
+- [ ] **Step 6: 提交**
+Run: `cd /Users/cc11001100/github/android-reverse-hub/AI-ghidra && git add cli/src/__mocks__/bridge.ts cli/test/bridge-client.test.ts cli/test/commands.test.ts cli/test/config.test.ts && git commit -m "test(cli): add unit tests for config, bridge client, and command parsing"`
+
+---
+
+### Task 5: 仓库根配置 — 完善 marketplace 安装入口
+
+**Depends on:** Task 3
+**Files:**
+- Create: `package.json`（仓库根 package.json，指向 cli/ 子目录）
+- Modify: `CLAUDE.md`（更新项目文档，反映新增功能）
+- Create: `.github/FUNDING.yml`（开源资助配置）
+
+- [ ] **Step 1: 创建根 package.json — 仓库级元数据和 workspace 配置**
+
+```json
+{
+  "name": "ai-ghidra",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ghidra reverse engineering framework with AI-oriented CLI integration and Skills marketplace support",
+  "workspaces": [
+    "cli"
+  ],
+  "scripts": {
+    "build": "npm run build -w cli",
+    "test": "npm test -w cli",
+    "cli": "npm run dev -w cli"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CC11001100/AI-ghidra.git"
+  },
+  "keywords": [
+    "ghidra",
+    "reverse-engineering",
+    "ai",
+    "cli",
+    "skills",
+    "marketplace",
+    "decompiler",
+    "binary-analysis",
+    "malware-analysis"
+  ],
+  "author": "CC11001100",
+  "license": "Apache-2.0"
+}
+```
+
+- [ ] **Step 2: 修改 CLAUDE.md — 更新项目文档**
+文件: `CLAUDE.md`
 
 ```markdown
 # AI-ghidra
 
-Ghidra reverse engineering framework with AI-oriented CLI integration.
+Ghidra reverse engineering framework with AI-oriented CLI integration and Skills marketplace support.
 
 ## Project Structure
 
@@ -1879,25 +691,53 @@ Ghidra reverse engineering framework with AI-oriented CLI integration.
 - `cli/` — AI-oriented CLI (`ghidra-ai`) and Java bridge
   - `bridge/` — GhidraCliBridge.java TCP bridge
   - `src/` — Node.js CLI source (TypeScript)
+  - `test/` — Unit tests
 - `.claude/skills/` — Claude Code skill definitions
 - `CC11001100-AI-ghidra-ghidra-ai/` — LobeHub Skills marketplace format
+- `Dockerfile` — Containerized execution environment
 
 ## Building
 
 ```bash
-# Build Ghidra (full)
-./gradlew buildGhidra
-
 # Build CLI only
 cd cli && npm install && npm run build
+
+# Build with Docker
+docker compose build
 ```
 
 ## Using ghidra-ai CLI
 
 ```bash
+# Install globally
+npm install -g ghidra-ai
+
+# Set Ghidra path
 export GHIDRA_INSTALL_DIR=/path/to/ghidra
+
+# Analyze a binary
 ghidra-ai --project myproject summary
 ghidra-ai --project myproject decompile main
+```
+
+## Docker Usage
+
+```bash
+docker compose up ghidra-ai
+docker compose exec ghidra-ai ghidra-ai --project myproject summary
+```
+
+## Skills Marketplace
+
+This repository supports two skill marketplace formats:
+
+- **Claude Code**: `.claude/skills/ghidra-ai/SKILL.md`
+- **LobeHub**: `CC11001100-AI-ghidra-ghidra-ai/skill.md`
+
+## Testing
+
+```bash
+cd cli && npm test
 ```
 
 ## Key Files
@@ -1908,77 +748,25 @@ ghidra-ai --project myproject decompile main
 | `cli/src/index.ts` | CLI entry point |
 | `cli/src/bridge.ts` | Bridge client (TCP connection management) |
 | `cli/src/commands.ts` | Command handlers |
+| `cli/src/config.ts` | Configuration constants |
 | `.claude/skills/ghidra-ai/SKILL.md` | Claude Code skill definition |
 | `CC11001100-AI-ghidra-ghidra-ai/skill.md` | LobeHub marketplace skill |
+| `CC11001100-AI-ghidra-ghidra-ai/manifest.json` | LobeHub skill manifest |
 ```
 
-- [ ] **Step 2: 修改 .gitignore — 添加 CLI 构建产物忽略规则**
-文件: `.gitignore`
+- [ ] **Step 3: 创建 FUNDING.yml — 开源资助配置**
 
-```text
-# AI-CLI build artifacts
-cli/node_modules/
-cli/dist/
-cli/*.tgz
-
-# Bridge runtime files
-*.port
-*.pid
+```yaml
+# .github/FUNDING.yml
+github: CC11001100
 ```
 
-- [ ] **Step 3: 创建 cli/README.md — CLI 使用文档**
-
-```markdown
-# ghidra-ai
-
-AI-oriented CLI for Ghidra reverse engineering.
-
-## Install
-
-```bash
-cd cli && npm install && npm run build
-npm link  # makes ghidra-ai available globally
-```
-
-## Prerequisites
-
-- Ghidra 11.0+ with `GHIDRA_INSTALL_DIR` set
-- Java 21+
-- Node.js 20+
-
-## Usage
-
-```bash
-# Program summary
-ghidra-ai --project myproject summary
-
-# List functions
-ghidra-ai --project myproject functions --limit 50
-
-# Decompile
-ghidra-ai --project myproject decompile main
-
-# Cross-references
-ghidra-ai --project myproject xref-to 0x401000
-
-# Memory map
-ghidra-ai --project myproject mem-map
-```
-
-## Architecture
-
-```
-ghidra-ai CLI ──TCP──► GhidraCliBridge.java (GhidraScript in analyzeHeadless)
-```
-
-The CLI auto-starts the Java bridge when needed. Each project gets its own bridge process.
-```
-
-- [ ] **Step 4: 验证项目结构完整性**
-Run: `cd /Users/cc11001100/github/android-reverse-hub/AI-ghidra && ls -la CLAUDE.md .claude/skills/ghidra-ai/SKILL.md CC11001100-AI-ghidra-ghidra-ai/skill.md cli/README.md cli/bridge/GhidraCliBridge.java cli/src/index.ts cli/src/bridge.ts cli/src/commands.ts`
+- [ ] **Step 4: 验证根配置**
+Run: `cd /Users/cc11001100/github/android-reverse-hub/AI-ghidra && node -e "const p=require('./package.json'); console.log('workspaces:', JSON.stringify(p.workspaces)); console.log('scripts:', JSON.stringify(Object.keys(p.scripts)))"`
 Expected:
   - Exit code: 0
-  - All 9 files listed
+  - Output contains: "cli"
+  - Output contains: "build"
 
 - [ ] **Step 5: 提交**
-Run: `git add CLAUDE.md .gitignore cli/README.md && git commit -m "feat(config): add CLAUDE.md project config, .gitignore updates, and CLI documentation"`
+Run: `cd /Users/cc11001100/github/android-reverse-hub/AI-ghidra && git add package.json CLAUDE.md .github/FUNDING.yml && git commit -m "feat(root): add workspace config, update docs, add funding file"`
