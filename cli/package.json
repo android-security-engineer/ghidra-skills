@@ -1,10 +1,10 @@
 {
-  "name": "ghidra-ai",
+  "name": "ghidra-ai-cli",
   "version": "1.0.0",
   "description": "AI-oriented CLI for Ghidra reverse engineering framework",
   "main": "dist/index.js",
   "bin": {
-    "ghidra-ai": "./dist/index.js"
+    "ghidra-ai-cli": "./dist/index.js"
   },
   "files": [
     "dist/",

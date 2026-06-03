@@ -1,5 +1,5 @@
 services:
-  ghidra-ai:
+  ghidra-ai-cli:
     build: .
     environment:
       - GHIDRA_INSTALL_DIR=/opt/ghidra

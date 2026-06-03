@@ -1,5 +1,5 @@
 {
-  "name": "ghidra-ai",
+  "name": "ghidra-ai-cli",
   "description": "Ghidra reverse engineering CLI for AI agents",
   "author": "CC11001100",
   "version": "1.0.0",
@@ -18,7 +18,7 @@
     "java": ">=17"
   },
   "permissions": [
-    "execute:ghidra-ai",
+    "execute:ghidra-ai-cli",
     "read:projects",
     "write:projects"
   ]

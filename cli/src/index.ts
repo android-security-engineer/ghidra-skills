@@ -5,7 +5,7 @@ import * as cmds from "./commands.js";
 
 const program = new Command();
 program
-  .name("ghidra-ai")
+  .name("ghidra-ai-cli")
   .description("AI-oriented CLI for Ghidra reverse engineering")
   .version("0.1.0")
   .requiredOption("--project <name>", "Ghidra project name")

@@ -17,7 +17,7 @@
 Program overview: name, language, entry point, function count, symbol count.
 
 ```bash
-ghidra-ai --project P summary
+ghidra-ai-cli --project P summary
 ```
 
 ### functions
@@ -25,9 +25,9 @@ ghidra-ai --project P summary
 List functions with address, size, and signature.
 
 ```bash
-ghidra-ai --project P functions
-ghidra-ai --project P functions --limit 50
-ghidra-ai --project P functions --offset 100
+ghidra-ai-cli --project P functions
+ghidra-ai-cli --project P functions --limit 50
+ghidra-ai-cli --project P functions --offset 100
 ```
 
 ### decompile
@@ -35,8 +35,8 @@ ghidra-ai --project P functions --offset 100
 Decompile a function to C pseudocode.
 
 ```bash
-ghidra-ai --project P decompile main
-ghidra-ai --project P decompile 0x401000
+ghidra-ai-cli --project P decompile main
+ghidra-ai-cli --project P decompile 0x401000
 ```
 
 ### disasm
@@ -44,8 +44,8 @@ ghidra-ai --project P decompile 0x401000
 Disassemble instructions at an address.
 
 ```bash
-ghidra-ai --project P disasm 0x401000
-ghidra-ai --project P disasm 0x401000 --count 50
+ghidra-ai-cli --project P disasm 0x401000
+ghidra-ai-cli --project P disasm 0x401000 --count 50
 ```
 
 ### strings
@@ -53,8 +53,8 @@ ghidra-ai --project P disasm 0x401000 --count 50
 List defined string literals.
 
 ```bash
-ghidra-ai --project P strings
-ghidra-ai --project P strings --limit 200
+ghidra-ai-cli --project P strings
+ghidra-ai-cli --project P strings --limit 200
 ```
 
 ### symbols
@@ -62,7 +62,7 @@ ghidra-ai --project P strings --limit 200
 List symbols from the symbol table.
 
 ```bash
-ghidra-ai --project P symbols
+ghidra-ai-cli --project P symbols
 ```
 
 ### xref-to
@@ -70,7 +70,7 @@ ghidra-ai --project P symbols
 Find cross-references TO an address.
 
 ```bash
-ghidra-ai --project P xref-to 0x401000
+ghidra-ai-cli --project P xref-to 0x401000
 ```
 
 ### xref-from
@@ -78,7 +78,7 @@ ghidra-ai --project P xref-to 0x401000
 Find cross-references FROM an address.
 
 ```bash
-ghidra-ai --project P xref-from 0x401000
+ghidra-ai-cli --project P xref-from 0x401000
 ```
 
 ### callers
@@ -86,7 +86,7 @@ ghidra-ai --project P xref-from 0x401000
 Find functions that call a given function.
 
 ```bash
-ghidra-ai --project P callers main
+ghidra-ai-cli --project P callers main
 ```
 
 ### callees
@@ -94,7 +94,7 @@ ghidra-ai --project P callers main
 Find functions called by a given function.
 
 ```bash
-ghidra-ai --project P callees main
+ghidra-ai-cli --project P callees main
 ```
 
 ### mem-map
@@ -102,7 +102,7 @@ ghidra-ai --project P callees main
 Show memory block layout with permissions.
 
 ```bash
-ghidra-ai --project P mem-map
+ghidra-ai-cli --project P mem-map
 ```
 
 ### mem-read
@@ -110,8 +110,8 @@ ghidra-ai --project P mem-map
 Read raw bytes from memory.
 
 ```bash
-ghidra-ai --project P mem-read 0x401000
-ghidra-ai --project P mem-read 0x401000 --size 1024
+ghidra-ai-cli --project P mem-read 0x401000
+ghidra-ai-cli --project P mem-read 0x401000 --size 1024
 ```
 
 ### imports
@@ -119,7 +119,7 @@ ghidra-ai --project P mem-read 0x401000 --size 1024
 List imported symbols.
 
 ```bash
-ghidra-ai --project P imports
+ghidra-ai-cli --project P imports
 ```
 
 ### exports
@@ -127,7 +127,7 @@ ghidra-ai --project P imports
 List exported symbols.
 
 ```bash
-ghidra-ai --project P exports
+ghidra-ai-cli --project P exports
 ```
 
 ### types
@@ -135,7 +135,7 @@ ghidra-ai --project P exports
 List data types (structs, enums, typedefs).
 
 ```bash
-ghidra-ai --project P types
+ghidra-ai-cli --project P types
 ```
 
 ### type
@@ -143,7 +143,7 @@ ghidra-ai --project P types
 Get details of a specific data type.
 
 ```bash
-ghidra-ai --project P type MyStruct
+ghidra-ai-cli --project P type MyStruct
 ```
 
 ### comments
@@ -151,5 +151,5 @@ ghidra-ai --project P type MyStruct
 List all comments in the program.
 
 ```bash
-ghidra-ai --project P comments
+ghidra-ai-cli --project P comments
 ```

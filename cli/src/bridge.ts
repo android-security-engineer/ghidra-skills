@@ -4,7 +4,7 @@ import * as path from "path";
 import * as os from "os";
 import { spawn, ChildProcess } from "child_process";
 
-const BRIDGE_DIR = path.join(os.homedir(), ".local", "share", "ghidra-ai");
+const BRIDGE_DIR = path.join(os.homedir(), ".local", "share", "ghidra-ai-cli");
 
 export interface BridgeConfig {
   ghidraInstallDir: string;
