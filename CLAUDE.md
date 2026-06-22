@@ -1,4 +1,4 @@
-# AI-ghidra
+# ghidra-skills
 
 Ghidra reverse engineering framework with AI-oriented CLI integration and Skills marketplace support.
 
@@ -9,7 +9,7 @@ Ghidra reverse engineering framework with AI-oriented CLI integration and Skills
   - `java/` — GhidraAiCli.java headless GhidraScript
   - `bin/` — Shell launcher script
 - `.claude/skills/` — Claude Code skill definitions
-- `CC11001100-AI-ghidra-ghidra-ai-cli/` — LobeHub Skills marketplace format
+- `CC11001100-ghidra-skills-ghidra-ai-cli/` — LobeHub Skills marketplace format
 - `Dockerfile` — Containerized execution environment
 
 ## Building
@@ -43,7 +43,7 @@ docker compose exec ghidra-ai-cli ghidra-ai-cli --project myproject summary
 This repository supports two skill marketplace formats:
 
 - **Claude Code**: `.claude/skills/ghidra-ai-cli/SKILL.md`
-- **LobeHub**: `CC11001100-AI-ghidra-ghidra-ai-cli/skill.md`
+- **LobeHub**: `CC11001100-ghidra-skills-ghidra-ai-cli/skill.md`
 
 ## Key Files
 
@@ -52,5 +52,5 @@ This repository supports two skill marketplace formats:
 | `cli/java/GhidraAiCli.java` | Headless GhidraScript with all CLI commands |
 | `cli/bin/ghidra-ai-cli` | Shell launcher for analyzeHeadless |
 | `.claude/skills/ghidra-ai-cli/SKILL.md` | Claude Code skill definition |
-| `CC11001100-AI-ghidra-ghidra-ai-cli/skill.md` | LobeHub marketplace skill |
-| `CC11001100-AI-ghidra-ghidra-ai-cli/manifest.json` | LobeHub skill manifest |
+| `CC11001100-ghidra-skills-ghidra-ai-cli/skill.md` | LobeHub marketplace skill |
+| `CC11001100-ghidra-skills-ghidra-ai-cli/manifest.json` | LobeHub skill manifest |

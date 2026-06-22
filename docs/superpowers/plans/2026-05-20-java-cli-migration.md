@@ -600,8 +600,8 @@ Run: `git add cli/bin/ghidra-ai-cli Dockerfile && git commit -m "feat(cli): add 
 **Files:**
 - Modify: `CLAUDE.md`
 - Modify: `.claude/skills/ghidra-ai-cli/SKILL.md`
-- Modify: `CC11001100-AI-ghidra-ghidra-ai-cli/skill.md`
-- Modify: `CC11001100-AI-ghidra-ghidra-ai-cli/references/bridge.md`
+- Modify: `CC11001100-ghidra-skills-ghidra-ai-cli/skill.md`
+- Modify: `CC11001100-ghidra-skills-ghidra-ai-cli/references/bridge.md`
 - Delete: `cli/src/`, `cli/test/`, `cli/bridge/`, `cli/package.json`, `cli/package-lock.json`, `cli/tsconfig.json`
 
 - [ ] **Step 1: Update CLAUDE.md — Reflect Java architecture**
@@ -622,7 +622,7 @@ Ghidra reverse engineering framework with AI-oriented CLI integration and Skills
   - `java/` — GhidraAiCli.java headless GhidraScript
   - `bin/` — Shell launcher script
 - `.claude/skills/` — Claude Code skill definitions
-- `CC11001100-AI-ghidra-ghidra-ai-cli/` — LobeHub Skills marketplace format
+- `CC11001100-ghidra-skills-ghidra-ai-cli/` — LobeHub Skills marketplace format
 - `Dockerfile` — Containerized execution environment
 
 ## Building
@@ -656,7 +656,7 @@ docker compose exec ghidra-ai-cli ghidra-ai-cli --project myproject summary
 This repository supports two skill marketplace formats:
 
 - **Claude Code**: `.claude/skills/ghidra-ai-cli/SKILL.md`
-- **LobeHub**: `CC11001100-AI-ghidra-ghidra-ai-cli/skill.md`
+- **LobeHub**: `CC11001100-ghidra-skills-ghidra-ai-cli/skill.md`
 
 ## Key Files
 
@@ -665,8 +665,8 @@ This repository supports two skill marketplace formats:
 | `cli/java/GhidraAiCli.java` | Headless GhidraScript with all CLI commands |
 | `cli/bin/ghidra-ai-cli` | Shell launcher for analyzeHeadless |
 | `.claude/skills/ghidra-ai-cli/SKILL.md` | Claude Code skill definition |
-| `CC11001100-AI-ghidra-ghidra-ai-cli/skill.md` | LobeHub marketplace skill |
-| `CC11001100-AI-ghidra-ghidra-ai-cli/manifest.json` | LobeHub skill manifest |
+| `CC11001100-ghidra-skills-ghidra-ai-cli/skill.md` | LobeHub marketplace skill |
+| `CC11001100-ghidra-skills-ghidra-ai-cli/manifest.json` | LobeHub skill manifest |
 ```
 
 - [ ] **Step 2: Update SKILL.md — Remove TCP bridge references, reflect direct API calls**
@@ -683,8 +683,8 @@ Key changes:
 
 - [ ] **Step 3: Update LobeHub skill.md and bridge.md — Same changes as SKILL.md**
 
-文件: `CC11001100-AI-ghidra-ghidra-ai-cli/skill.md`
-文件: `CC11001100-AI-ghidra-ghidra-ai-cli/references/bridge.md`
+文件: `CC11001100-ghidra-skills-ghidra-ai-cli/skill.md`
+文件: `CC11001100-ghidra-skills-ghidra-ai-cli/references/bridge.md`
 
 Replace bridge.md content with updated architecture doc describing the headless GhidraScript pattern instead of TCP bridge protocol.
 

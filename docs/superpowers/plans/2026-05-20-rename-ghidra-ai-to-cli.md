@@ -16,7 +16,7 @@
 **Risks:**
 - Task 1 changes `~/.local/share/ghidra-ai/` → `~/.local/share/ghidra-ai-cli/`, existing bridge port files won't be found → mitigated: old port files are ephemeral, bridge restarts create new ones
 - npm package name change means `npm install -g ghidra-ai` stops working → expected, part of the rename
-- LobeHub directory rename `CC11001100-AI-ghidra-ghidra-ai` → `CC11001100-AI-ghidra-ghidra-ai-cli` changes marketplace identifier → low risk, marketplace hasn't been published yet
+- LobeHub directory rename `CC11001100-AI-ghidra-ghidra-ai` → `CC11001100-ghidra-skills-ghidra-ai-cli` changes marketplace identifier → low risk, marketplace hasn't been published yet
 
 **Autonomy Level:** Full
 
@@ -100,7 +100,7 @@ Run: `cd /data/local/tmp/workspace/github/AI-ghidra && git add cli/package.json 
 **Depends on:** Task 1
 **Files:**
 - Rename: `.claude/skills/ghidra-ai/` → `.claude/skills/ghidra-ai-cli/`
-- Rename: `CC11001100-AI-ghidra-ghidra-ai/` → `CC11001100-AI-ghidra-ghidra-ai-cli/`
+- Rename: `CC11001100-AI-ghidra-ghidra-ai/` → `CC11001100-ghidra-skills-ghidra-ai-cli/`
 
 - [ ] **Step 1: Rename skill directory — align Claude Code skill path with new name**
 
@@ -112,22 +112,22 @@ Expected:
 
 - [ ] **Step 2: Rename LobeHub marketplace directory — align marketplace dir with new name**
 
-Run: `cd /data/local/tmp/workspace/github/AI-ghidra && git mv CC11001100-AI-ghidra-ghidra-ai CC11001100-AI-ghidra-ghidra-ai-cli`
+Run: `cd /data/local/tmp/workspace/github/AI-ghidra && git mv CC11001100-AI-ghidra-ghidra-ai CC11001100-ghidra-skills-ghidra-ai-cli`
 Expected:
   - Exit code: 0
   - `CC11001100-AI-ghidra-ghidra-ai/` no longer exists
-  - `CC11001100-AI-ghidra-ghidra-ai-cli/` exists
+  - `CC11001100-ghidra-skills-ghidra-ai-cli/` exists
 
 - [ ] **Step 3: Verify directory structure**
 
-Run: `cd /data/local/tmp/workspace/github/AI-ghidra && ls -la .claude/skills/ && ls -la CC11001100-AI-ghidra-ghidra-ai-cli/`
+Run: `cd /data/local/tmp/workspace/github/AI-ghidra && ls -la .claude/skills/ && ls -la CC11001100-ghidra-skills-ghidra-ai-cli/`
 Expected:
   - `.claude/skills/ghidra-ai-cli/` directory exists
-  - `CC11001100-AI-ghidra-ghidra-ai-cli/` directory exists with skill.md, manifest.json, references/
+  - `CC11001100-ghidra-skills-ghidra-ai-cli/` directory exists with skill.md, manifest.json, references/
 
 - [ ] **Step 4: Commit**
 
-Run: `cd /data/local/tmp/workspace/github/AI-ghidra && git add .claude/skills/ghidra-ai-cli/ CC11001100-AI-ghidra-ghidra-ai-cli/ && git commit -m "refactor: rename skill directories from ghidra-ai to ghidra-ai-cli"`
+Run: `cd /data/local/tmp/workspace/github/AI-ghidra && git add .claude/skills/ghidra-ai-cli/ CC11001100-ghidra-skills-ghidra-ai-cli/ && git commit -m "refactor: rename skill directories from ghidra-ai to ghidra-ai-cli"`
 
 ---
 
@@ -137,11 +137,11 @@ Run: `cd /data/local/tmp/workspace/github/AI-ghidra && git add .claude/skills/gh
 **Files:**
 - Modify: `CLAUDE.md` (lines 8, 28, 37, 38, 44, 51, 69)
 - Modify: `.claude/skills/ghidra-ai-cli/SKILL.md` (~60+ occurrences)
-- Modify: `CC11001100-AI-ghidra-ghidra-ai-cli/skill.md` (~7 occurrences)
-- Modify: `CC11001100-AI-ghidra-ghidra-ai-cli/manifest.json` (lines 2, 21)
-- Modify: `CC11001100-AI-ghidra-ghidra-ai-cli/references/commands.md` (~23 occurrences)
-- Modify: `CC11001100-AI-ghidra-ghidra-ai-cli/references/bridge.md` (~4 occurrences)
-- Modify: `CC11001100-AI-ghidra-ghidra-ai-cli/references/workflows.md` (~13 occurrences)
+- Modify: `CC11001100-ghidra-skills-ghidra-ai-cli/skill.md` (~7 occurrences)
+- Modify: `CC11001100-ghidra-skills-ghidra-ai-cli/manifest.json` (lines 2, 21)
+- Modify: `CC11001100-ghidra-skills-ghidra-ai-cli/references/commands.md` (~23 occurrences)
+- Modify: `CC11001100-ghidra-skills-ghidra-ai-cli/references/bridge.md` (~4 occurrences)
+- Modify: `CC11001100-ghidra-skills-ghidra-ai-cli/references/workflows.md` (~13 occurrences)
 
 - [ ] **Step 1: Update CLAUDE.md — replace all ghidra-ai references with ghidra-ai-cli**
 
@@ -164,18 +164,18 @@ Use `replace_all` on `.claude/skills/ghidra-ai-cli/SKILL.md`: replace all `ghidr
 
 - [ ] **Step 3: Update LobeHub skill.md — replace all ghidra-ai references**
 
-Use `replace_all` on `CC11001100-AI-ghidra-ghidra-ai-cli/skill.md`: replace all `ghidra-ai` with `ghidra-ai-cli`.
+Use `replace_all` on `CC11001100-ghidra-skills-ghidra-ai-cli/skill.md`: replace all `ghidra-ai` with `ghidra-ai-cli`.
 
 - [ ] **Step 4: Update manifest.json — replace name and permission**
 
-Use `replace_all` on `CC11001100-AI-ghidra-ghidra-ai-cli/manifest.json`: replace all `ghidra-ai` with `ghidra-ai-cli`.
+Use `replace_all` on `CC11001100-ghidra-skills-ghidra-ai-cli/manifest.json`: replace all `ghidra-ai` with `ghidra-ai-cli`.
 
 - [ ] **Step 5: Update LobeHub reference docs — replace all ghidra-ai references**
 
 Use `replace_all` on each of the 3 reference files:
-- `CC11001100-AI-ghidra-ghidra-ai-cli/references/commands.md`
-- `CC11001100-AI-ghidra-ghidra-ai-cli/references/bridge.md`
-- `CC11001100-AI-ghidra-ghidra-ai-cli/references/workflows.md`
+- `CC11001100-ghidra-skills-ghidra-ai-cli/references/commands.md`
+- `CC11001100-ghidra-skills-ghidra-ai-cli/references/bridge.md`
+- `CC11001100-ghidra-skills-ghidra-ai-cli/references/workflows.md`
 
 - [ ] **Step 6: Verify no stale references remain**
 
@@ -202,4 +202,4 @@ Expected:
 
 - [ ] **Step 9: Commit**
 
-Run: `cd /data/local/tmp/workspace/github/AI-ghidra && git add CLAUDE.md .claude/skills/ghidra-ai-cli/SKILL.md CC11001100-AI-ghidra-ghidra-ai-cli/ && git commit -m "docs: update all references from ghidra-ai to ghidra-ai-cli"`
+Run: `cd /data/local/tmp/workspace/github/AI-ghidra && git add CLAUDE.md .claude/skills/ghidra-ai-cli/SKILL.md CC11001100-ghidra-skills-ghidra-ai-cli/ && git commit -m "docs: update all references from ghidra-ai to ghidra-ai-cli"`

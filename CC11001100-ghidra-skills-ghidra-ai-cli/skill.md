@@ -15,8 +15,8 @@ tags:
   - decompiler
   - security
   - malware-analysis
-homepage: https://github.com/CC11001100/AI-ghidra
-repository: https://github.com/CC11001100/AI-ghidra
+homepage: https://github.com/android-security-engineer/ghidra-skills
+repository: https://github.com/android-security-engineer/ghidra-skills
 ---
 
 # Ghidra AI-CLI

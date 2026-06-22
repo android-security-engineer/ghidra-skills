@@ -74,7 +74,7 @@ export function getGhidraInstallDir(): string {
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/CC11001100/AI-ghidra.git",
+    "url": "https://github.com/android-security-engineer/ghidra-skills.git",
     "directory": "cli"
   },
   "keywords": [
@@ -293,8 +293,8 @@ tags:
   - decompiler
   - security
   - malware-analysis
-homepage: https://github.com/CC11001100/AI-ghidra
-repository: https://github.com/CC11001100/AI-ghidra
+homepage: https://github.com/android-security-engineer/ghidra-skills
+repository: https://github.com/android-security-engineer/ghidra-skills
 ---
 
 # Ghidra AI - Reverse Engineering CLI
@@ -356,8 +356,8 @@ See [references/workflows.md](references/workflows.md) for common RE workflows.
   "author": "CC11001100",
   "version": "1.0.0",
   "category": "reverse-engineering",
-  "homepage": "https://github.com/CC11001100/AI-ghidra",
-  "repository": "https://github.com/CC11001100/AI-ghidra",
+  "homepage": "https://github.com/android-security-engineer/ghidra-skills",
+  "repository": "https://github.com/android-security-engineer/ghidra-skills",
   "entry": "skill.md",
   "references": [
     "references/commands.md",
@@ -659,7 +659,7 @@ Run: `cd /Users/cc11001100/github/android-reverse-hub/AI-ghidra && git add cli/s
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/CC11001100/AI-ghidra.git"
+    "url": "https://github.com/android-security-engineer/ghidra-skills.git"
   },
   "keywords": [
     "ghidra",
