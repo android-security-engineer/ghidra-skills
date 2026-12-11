@@ -1,0 +1,73 @@
+# Build output
+/target/
+
+# Compiled class files
+*.class
+
+# Logs
+*.log
+
+# IDE files
+# IntelliJ
+.idea/
+*.iml
+*.iws
+out/
+
+# Eclipse
+.project
+.classpath
+.settings/
+bin/
+
+# VS Code
+.vscode/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Thumbnails
+._*
+
+# macOS metadata files
+.Spotlight-V100
+.Trashes
+
+# Gradle
+.gradle/
+/build/
+/META-INF/
+
+# Environment files
+.env
+.env.*
+
+# Local test outputs
+ghidra.zip
+/tmp/
+test-output.log
+
+# Ghidra download cache
+/.cache/
+/.codemogger/
+
+# Java crash logs (if any)
+hs_err_pid*
+replay_pid*
+
+node_modules
+dist
+bin
+
+# Ghidra libs (downloaded automatically)
+/lib/*.jar
+/lib/.ghidra-bootstrap.properties
+
+# Claude local settings (should not be shared)
+.claude/settings.local.json
+
+# Test directories
+tests/
+tmp/

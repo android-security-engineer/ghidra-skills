@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "cli/**"
+      - "plugin/**"
+      - ".github/workflows/ci.yml"
+      - "package.json"
+      - "package-lock.json"
+  pull_request:
+    paths:
+      - "cli/**"
+      - "plugin/**"
+      - ".github/workflows/ci.yml"
+      - "package.json"
+      - "package-lock.json"
+  workflow_dispatch:
+
+jobs:
+  cli:
+    name: CLI build & test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Type-check & build
+        run: npm run build
+
+      - name: Test
+        run: npm test
+
+      - name: Verify GUI core twin is in sync
+        # Regenerate the named-package twin and fail if it drifted from the
+        # headless original (the parity test also covers this, but this makes
+        # a drift obvious in CI logs).
+        run: |
+          node cli/bridge/sync-gui-core.mjs
+          git diff --exit-code -- plugin/src/main/java/com/androidsecurityengineer/ghidraai/CliCommandCore.java \
+            || { echo "::error::plugin CliCommandCore twin is out of sync — run 'node cli/bridge/sync-gui-core.mjs' and commit"; exit 1; }
+
+  java-static:
+    name: Java static checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Brace balance & GUI-free core
+        # Cheap structural checks that don't need a Ghidra install:
+        #  - every Java host file has balanced braces
+        #  - the headless CliCommandCore imports no GUI (java.awt/javax.swing) types
+        run: |
+          set -e
+          for f in cli/bridge/CliCommandCore.java cli/bridge/GhidraCliBridge.java \
+                   cli/bridge/GhidraAiCli.java \
+                   plugin/src/main/java/com/androidsecurityengineer/ghidraai/GhidraAiGuiPlugin.java; do
+            opens=$(grep -o '{' "$f" | wc -l); closes=$(grep -o '}' "$f" | wc -l)
+            echo "$f: { $opens } $closes"
+            [ "$opens" = "$closes" ] || { echo "::error::brace imbalance in $f"; exit 1; }
+          done
+          if grep -nE '^import[[:space:]]+(java\.awt|javax\.swing)' cli/bridge/CliCommandCore.java; then
+            echo "::error::headless CliCommandCore must not import GUI types"; exit 1
+          fi
+          echo "Java static checks passed."

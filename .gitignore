@@ -97,3 +97,7 @@ cli/*.tgz
 # Bridge runtime files
 *.port
 *.pid
+node_modules/
+coverage/
+s1/
+.ghidra-ai-server-sweep.json

@@ -10,15 +10,34 @@
 import ghidra.app.script.GhidraScript;
 import ghidra.app.decompiler.DecompInterface;
 import ghidra.app.decompiler.DecompileResults;
+import ghidra.app.cmd.function.ApplyFunctionSignatureCmd;
+import ghidra.app.cmd.disassemble.DisassembleCommand;
+import ghidra.app.plugin.assembler.Assembler;
+import ghidra.app.plugin.assembler.Assemblers;
+import ghidra.app.util.parser.FunctionSignatureParser;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressFactory;
+import ghidra.program.model.address.AddressIterator;
+import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.data.*;
 import ghidra.program.model.listing.*;
 import ghidra.program.model.mem.Memory;
 import ghidra.program.model.mem.MemoryBlock;
+import ghidra.program.model.pcode.HighFunction;
+import ghidra.program.model.pcode.HighFunctionDBUtil;
+import ghidra.program.model.pcode.HighFunctionDBUtil.ReturnCommitOption;
+import ghidra.program.model.pcode.HighSymbol;
+import ghidra.program.model.pcode.LocalSymbolMap;
+import ghidra.program.model.pcode.PcodeOpAST;
 import ghidra.program.model.symbol.*;
+import ghidra.app.plugin.core.analysis.AutoAnalysisManager;
+import ghidra.app.emulator.EmulatorHelper;
 import ghidra.util.task.ConsoleTaskMonitor;
 import ghidra.util.task.TaskMonitor;
+
+import ghidra.program.model.mem.MemoryAccessException;
+
+import java.util.Iterator;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -30,25 +49,49 @@ import java.io.*;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.regex.Pattern;
+import java.util.regex.Matcher;
 
+@java.lang.SuppressWarnings("removal")
 public class GhidraCliBridge extends GhidraScript {
 
     private Gson gson = new GsonBuilder().serializeNulls().create();
-    private DecompInterface decompiler;
+    private volatile boolean running = true;
+    // All command handling is delegated to the shared CliCommandCore so this host
+    // and the one-shot GhidraAiCli host cannot drift. autoSave / shutdown state now
+    // live inside the core.
+    private CliCommandCore core;
 
     @Override
     public void run() throws Exception {
         String[] scriptArgs = getScriptArgs();
         if (scriptArgs.length < 1) {
-            printerr("Usage: GhidraCliBridge.java <port_file_path>");
+            printerr("Usage: GhidraCliBridge.java <port_file_path> [port]");
             return;
         }
         String portFilePath = scriptArgs[0];
+        int requestedPort = 0; // 0 = auto-assign
+        if (scriptArgs.length >= 2) {
+            try { requestedPort = Integer.parseInt(scriptArgs[1]); } catch (NumberFormatException e) { requestedPort = 0; }
+        }
 
-        decompiler = new DecompInterface();
-        decompiler.openProgram(currentProgram);
+        // GhidraScript wraps run() in a single session-long transaction
+        // (FlatProgramAPI start()/end()). For a persistent server that is wrong:
+        // every write would pile into one giant transaction that only commits when
+        // run() returns at shutdown, so a SIGKILL would lose all edits and the undo
+        // stack would grow unbounded. Close that ambient transaction now and manage
+        // one transaction per write command instead — the same model ghidra-mcp uses
+        // for headless mode (DirectThreadingStrategy). end() is guarded on a -1
+        // transaction id, so the framework's own end(true) in the finally is a no-op.
+        end(true);
 
-        ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+        core = new CliCommandCore(currentProgram);
+        // Inject the active project so project-scoped actions (e.g. version_tracking)
+        // can enumerate VT sessions and open DomainFiles. Null when running on a
+        // temporary program (no project context).
+        try { core.setProject(getState().getProject()); } catch (Exception ignore) {}
+
+        ServerSocket serverSocket = new ServerSocket(requestedPort, 50, InetAddress.getByName("127.0.0.1"));
         int port = serverSocket.getLocalPort();
 
         File portFile = new File(portFilePath);
@@ -71,7 +114,6 @@ public class GhidraCliBridge extends GhidraScript {
         println("---GHIDRA_AI_CLI_END---");
         System.out.flush();
 
-        boolean running = true;
         while (running) {
             try {
                 Socket client = serverSocket.accept();
@@ -83,369 +125,26 @@ public class GhidraCliBridge extends GhidraScript {
                     while ((line = in.readLine()) != null) {
                         line = line.trim();
                         if (line.isEmpty()) continue;
-                        JsonObject response = handleCommand(line);
+                        JsonObject response;
+                        try {
+                            JsonObject cmd = JsonParser.parseString(line).getAsJsonObject();
+                            response = core.dispatch(cmd);
+                        } catch (Exception e) {
+                            response = new JsonObject();
+                            response.addProperty("status", "error");
+                            response.addProperty("message", e.getMessage() == null ? e.toString() : e.getMessage());
+                        }
                         out.println(gson.toJson(response));
+                        // A "shutdown" command sets the flag inside the core; the reply is
+                        // flushed above, so we can now stop accepting and exit cleanly.
+                        if (core.isShutdownRequested()) { running = false; break; }
                     }
                 }
             } catch (Exception e) {
                 if (running) printerr("Client error: " + e.getMessage());
             }
         }
-        decompiler.dispose();
+        core.close();
         serverSocket.close();
-    }
-
-    private JsonObject handleCommand(String jsonLine) {
-        try {
-            JsonObject cmd = JsonParser.parseString(jsonLine).getAsJsonObject();
-            String action = cmd.get("action").getAsString();
-            switch (action) {
-                case "ping": return makeOk("pong");
-                case "shutdown": return makeOk("shutting_down");
-                case "summary": return handleSummary();
-                case "function_list": return handleFunctionList(cmd);
-                case "decompile": return handleDecompile(cmd);
-                case "disassemble": return handleDisassemble(cmd);
-                case "strings_list": return handleStringsList(cmd);
-                case "symbol_list": return handleSymbolList();
-                case "xref_to": return handleXrefTo(cmd);
-                case "xref_from": return handleXrefFrom(cmd);
-                case "memory_map": return handleMemoryMap();
-                case "memory_read": return handleMemoryRead(cmd);
-                case "imports_list": return handleImportsList();
-                case "exports_list": return handleExportsList();
-                case "type_list": return handleTypeList();
-                case "type_get": return handleTypeGet(cmd);
-                case "comment_list": return handleCommentList();
-                case "graph_callers": return handleGraphCallers(cmd);
-                case "graph_callees": return handleGraphCallees(cmd);
-                default: return makeError("unknown_action", "Unknown action: " + action);
-            }
-        } catch (Exception e) {
-            return makeError("parse_error", e.getMessage());
-        }
-    }
-
-    private JsonObject makeOk(String status) {
-        JsonObject r = new JsonObject();
-        r.addProperty("status", "ok");
-        r.addProperty("result", status);
-        return r;
-    }
-
-    private JsonObject makeError(String code, String message) {
-        JsonObject r = new JsonObject();
-        r.addProperty("status", "error");
-        r.addProperty("code", code);
-        r.addProperty("message", message);
-        return r;
-    }
-
-    private JsonObject makeResult(Object data) {
-        JsonObject r = new JsonObject();
-        r.addProperty("status", "ok");
-        r.add("data", gson.toJsonTree(data));
-        return r;
-    }
-
-    private JsonObject handleSummary() {
-        JsonObject info = new JsonObject();
-        info.addProperty("name", currentProgram.getName());
-        info.addProperty("language", currentProgram.getLanguage().getLanguageID().toString());
-        info.addProperty("entryPoint", currentProgram.getSymbolTable().getExternalEntryPoint().toString());
-        info.addProperty("functionCount", currentProgram.getFunctionManager().getFunctionCount());
-        info.addProperty("symbolCount", currentProgram.getSymbolTable().getNumSymbols());
-        return makeResult(info);
-    }
-
-    private JsonObject handleFunctionList(JsonObject cmd) {
-        int limit = cmd.has("limit") ? cmd.get("limit").getAsInt() : 100;
-        int offset = cmd.has("offset") ? cmd.get("offset").getAsInt() : 0;
-        JsonArray arr = new JsonArray();
-        int i = 0;
-        for (Function func : currentProgram.getFunctionManager().getFunctions(true)) {
-            if (i < offset) { i++; continue; }
-            if (i - offset >= limit) break;
-            JsonObject f = new JsonObject();
-            f.addProperty("name", func.getName());
-            f.addProperty("address", func.getEntryPoint().toString());
-            f.addProperty("size", func.getBody().getNumAddresses());
-            f.addProperty("signature", func.getSignature().toString());
-            arr.add(f);
-            i++;
-        }
-        return makeResult(arr);
-    }
-
-    private JsonObject handleDecompile(JsonObject cmd) {
-        String target = cmd.get("target").getAsString();
-        try {
-            Address addr = resolveAddress(target);
-            if (addr == null) return makeError("not_found", "Cannot resolve: " + target);
-            Function func = currentProgram.getFunctionManager().getFunctionContaining(addr);
-            if (func == null) return makeError("not_found", "No function at: " + target);
-            DecompileResults results = decompiler.decompileFunction(func, 60, ConsoleTaskMonitor.INSTANCE);
-            if (!results.decompileCompleted()) return makeError("decompile_failed", results.getErrorMessage());
-            JsonObject r = new JsonObject();
-            r.addProperty("function", func.getName());
-            r.addProperty("address", func.getEntryPoint().toString());
-            r.addProperty("decompiledC", results.getDecompiledFunction().getC());
-            return makeResult(r);
-        } catch (Exception e) {
-            return makeError("decompile_error", e.getMessage());
-        }
-    }
-
-    private JsonObject handleDisassemble(JsonObject cmd) {
-        String target = cmd.get("target").getAsString();
-        int count = cmd.has("count") ? cmd.get("count").getAsInt() : 20;
-        try {
-            Address addr = resolveAddress(target);
-            if (addr == null) return makeError("not_found", "Cannot resolve: " + target);
-            Listing listing = currentProgram.getListing();
-            Instruction inst = listing.getInstructionAt(addr);
-            JsonArray arr = new JsonArray();
-            for (int i = 0; i < count && inst != null; i++) {
-                JsonObject ins = new JsonObject();
-                ins.addProperty("address", inst.getAddress().toString());
-                ins.addProperty("mnemonic", inst.getMnemonicString());
-                ins.addProperty("representation", inst.toString());
-                arr.add(ins);
-                inst = inst.getNext();
-            }
-            return makeResult(arr);
-        } catch (Exception e) {
-            return makeError("disasm_error", e.getMessage());
-        }
-    }
-
-    private JsonObject handleStringsList(JsonObject cmd) {
-        int limit = cmd.has("limit") ? cmd.get("limit").getAsInt() : 100;
-        JsonArray arr = new JsonArray();
-        for (DefinedData dd : currentProgram.getListing().getDefinedData(true)) {
-            if (!dd.hasValue()) continue;
-            Object val = dd.getValue();
-            if (val instanceof String) {
-                JsonObject s = new JsonObject();
-                s.addProperty("address", dd.getAddress().toString());
-                s.addProperty("value", (String) val);
-                s.addProperty("length", ((String) val).length());
-                arr.add(s);
-                if (arr.size() >= limit) break;
-            }
-        }
-        return makeResult(arr);
-    }
-
-    private JsonObject handleSymbolList() {
-        JsonArray arr = new JsonArray();
-        for (Symbol sym : currentProgram.getSymbolTable().getAllSymbols(true)) {
-            JsonObject s = new JsonObject();
-            s.addProperty("name", sym.getName());
-            s.addProperty("address", sym.getAddress().toString());
-            s.addProperty("symbolType", sym.getSymbolType().toString());
-            arr.add(s);
-            if (arr.size() >= 500) break;
-        }
-        return makeResult(arr);
-    }
-
-    private JsonObject handleXrefTo(JsonObject cmd) {
-        String target = cmd.get("address").getAsString();
-        try {
-            Address addr = resolveAddress(target);
-            if (addr == null) return makeError("not_found", "Cannot resolve: " + target);
-            JsonArray arr = new JsonArray();
-            Reference[] refs = currentProgram.getReferenceManager().getReferencesTo(addr);
-            for (Reference ref : refs) {
-                JsonObject r = new JsonObject();
-                r.addProperty("from", ref.getFromAddress().toString());
-                r.addProperty("type", ref.getReferenceType().toString());
-                arr.add(r);
-            }
-            return makeResult(arr);
-        } catch (Exception e) {
-            return makeError("xref_error", e.getMessage());
-        }
-    }
-
-    private JsonObject handleXrefFrom(JsonObject cmd) {
-        String target = cmd.get("address").getAsString();
-        try {
-            Address addr = resolveAddress(target);
-            if (addr == null) return makeError("not_found", "Cannot resolve: " + target);
-            JsonArray arr = new JsonArray();
-            Reference[] refs = currentProgram.getReferenceManager().getReferencesFrom(addr);
-            for (Reference ref : refs) {
-                JsonObject r = new JsonObject();
-                r.addProperty("to", ref.getToAddress().toString());
-                r.addProperty("type", ref.getReferenceType().toString());
-                arr.add(r);
-            }
-            return makeResult(arr);
-        } catch (Exception e) {
-            return makeError("xref_error", e.getMessage());
-        }
-    }
-
-    private JsonObject handleMemoryMap() {
-        JsonArray arr = new JsonArray();
-        for (MemoryBlock block : currentProgram.getMemory().getBlocks()) {
-            JsonObject b = new JsonObject();
-            b.addProperty("name", block.getName());
-            b.addProperty("start", block.getStart().toString());
-            b.addProperty("end", block.getEnd().toString());
-            b.addProperty("size", block.getSize());
-            b.addProperty("readable", block.isRead());
-            b.addProperty("writable", block.isWrite());
-            b.addProperty("executable", block.isExecute());
-            arr.add(b);
-        }
-        return makeResult(arr);
-    }
-
-    private JsonObject handleMemoryRead(JsonObject cmd) {
-        String addrStr = cmd.get("address").getAsString();
-        int size = cmd.has("size") ? cmd.get("size").getAsInt() : 256;
-        try {
-            Address addr = currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(addrStr);
-            byte[] bytes = new byte[size];
-            currentProgram.getMemory().getBytes(addr, bytes);
-            StringBuilder hex = new StringBuilder();
-            for (byte b : bytes) hex.append(String.format("%02x", b));
-            JsonObject r = new JsonObject();
-            r.addProperty("address", addrStr);
-            r.addProperty("size", size);
-            r.addProperty("hex", hex.toString());
-            return makeResult(r);
-        } catch (Exception e) {
-            return makeError("memory_read_error", e.getMessage());
-        }
-    }
-
-    private JsonObject handleImportsList() {
-        JsonArray arr = new JsonArray();
-        for (ExternalLocation loc : currentProgram.getExternalManager().getExternalLocations()) {
-            JsonObject imp = new JsonObject();
-            imp.addProperty("library", loc.getLibraryName());
-            imp.addProperty("label", loc.getLabel());
-            imp.addProperty("address", loc.getExternalSpaceAddress().toString());
-            arr.add(imp);
-            if (arr.size() >= 500) break;
-        }
-        return makeResult(arr);
-    }
-
-    private JsonObject handleExportsList() {
-        JsonArray arr = new JsonArray();
-        SymbolTable st = currentProgram.getSymbolTable();
-        for (Symbol sym : st.getExternalEntryPoint()) {
-            JsonObject exp = new JsonObject();
-            exp.addProperty("name", sym.getName());
-            exp.addProperty("address", sym.getAddress().toString());
-            arr.add(exp);
-        }
-        return makeResult(arr);
-    }
-
-    private JsonObject handleTypeList() {
-        JsonArray arr = new JsonArray();
-        for (DataType dt : currentProgram.getDataTypeManager().getAllDataTypes()) {
-            JsonObject t = new JsonObject();
-            t.addProperty("name", dt.getName());
-            t.addProperty("kind", dt.getClass().getSimpleName());
-            t.addProperty("size", dt.getLength());
-            arr.add(t);
-            if (arr.size() >= 500) break;
-        }
-        return makeResult(arr);
-    }
-
-    private JsonObject handleTypeGet(JsonObject cmd) {
-        String name = cmd.get("name").getAsString();
-        DataType dt = currentProgram.getDataTypeManager().getDataType(name);
-        if (dt == null) return makeError("not_found", "Type not found: " + name);
-        JsonObject t = new JsonObject();
-        t.addProperty("name", dt.getName());
-        t.addProperty("kind", dt.getClass().getSimpleName());
-        t.addProperty("size", dt.getLength());
-        t.addProperty("cDeclaration", dt.getCTypeDeclaration(new DataOrganizationImpl()));
-        return makeResult(t);
-    }
-
-    private JsonObject handleCommentList() {
-        JsonArray arr = new JsonArray();
-        int[] types = {CodeUnit.PLATE_COMMENT, CodeUnit.PRE_COMMENT, CodeUnit.EOL_COMMENT, CodeUnit.POST_COMMENT};
-        String[] typeNames = {"plate", "pre", "eol", "post"};
-        for (int ti = 0; ti < types.length; ti++) {
-            for (Address addr : currentProgram.getListing().getCommentAddressIterator(types[ti])) {
-                String text = currentProgram.getListing().getComment(types[ti], addr);
-                if (text != null && !text.isEmpty()) {
-                    JsonObject c = new JsonObject();
-                    c.addProperty("address", addr.toString());
-                    c.addProperty("type", typeNames[ti]);
-                    c.addProperty("text", text);
-                    arr.add(c);
-                    if (arr.size() >= 500) break;
-                }
-            }
-        }
-        return makeResult(arr);
-    }
-
-    private JsonObject handleGraphCallers(JsonObject cmd) {
-        String target = cmd.get("function").getAsString();
-        try {
-            Address addr = resolveAddress(target);
-            if (addr == null) return makeError("not_found", "Cannot resolve: " + target);
-            Function func = currentProgram.getFunctionManager().getFunctionContaining(addr);
-            if (func == null) return makeError("not_found", "No function at: " + target);
-            JsonArray arr = new JsonArray();
-            for (Function caller : func.getCallingFunctions(ConsoleTaskMonitor.INSTANCE)) {
-                JsonObject c = new JsonObject();
-                c.addProperty("name", caller.getName());
-                c.addProperty("address", caller.getEntryPoint().toString());
-                arr.add(c);
-            }
-            return makeResult(arr);
-        } catch (Exception e) {
-            return makeError("graph_error", e.getMessage());
-        }
-    }
-
-    private JsonObject handleGraphCallees(JsonObject cmd) {
-        String target = cmd.get("function").getAsString();
-        try {
-            Address addr = resolveAddress(target);
-            if (addr == null) return makeError("not_found", "Cannot resolve: " + target);
-            Function func = currentProgram.getFunctionManager().getFunctionContaining(addr);
-            if (func == null) return makeError("not_found", "No function at: " + target);
-            JsonArray arr = new JsonArray();
-            for (Function callee : func.getCalledFunctions(ConsoleTaskMonitor.INSTANCE)) {
-                JsonObject c = new JsonObject();
-                c.addProperty("name", callee.getName());
-                c.addProperty("address", callee.getEntryPoint().toString());
-                arr.add(c);
-            }
-            return makeResult(arr);
-        } catch (Exception e) {
-            return makeError("graph_error", e.getMessage());
-        }
-    }
-
-    private Address resolveAddress(String target) {
-        try {
-            if (target.startsWith("0x") || target.matches("^[0-9a-fA-F]+$")) {
-                return currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(target);
-            }
-            Symbol sym = currentProgram.getSymbolTable().getGlobalSymbol(target);
-            if (sym != null) return sym.getAddress();
-            for (Symbol s : currentProgram.getSymbolTable().getGlobalSymbols(target)) {
-                return s.getAddress();
-            }
-            return null;
-        } catch (Exception e) {
-            return null;
-        }
     }
 }

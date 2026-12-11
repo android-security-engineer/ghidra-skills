@@ -1,0 +1,113 @@
+name: Release
+
+# Builds the two distributable artifacts and publishes them to a GitHub Release:
+#   1. ghidra-ai-cli-<version>.tgz  — the CLI package (npm pack of cli/)
+#   2. ghidra_<gver>_..._plugin.zip — the GUI plugin extension (headed mode)
+# Both are what scripts/install.sh downloads.
+#
+# Triggered by pushing a tag like v2.1.0, or manually via workflow_dispatch.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create (e.g. v2.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  # Ghidra release the GUI plugin is compiled against. Bump these together when
+  # targeting a newer Ghidra. The plugin is version-independent Java, but must
+  # compile against a real install.
+  GHIDRA_VERSION: "12.1.2"
+  GHIDRA_URL: "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.1.2_build/ghidra_12.1.2_PUBLIC_20260605.zip"
+  GRADLE_VERSION: "8.9"
+
+jobs:
+  release:
+    name: Build & publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve tag
+        id: tag
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      # --- CLI package ------------------------------------------------------
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build, test & pack CLI
+        run: |
+          npm install
+          npm run build
+          npm test
+          # Align the tarball version with the release tag.
+          npm version --no-git-tag-version --allow-same-version "${{ steps.tag.outputs.version }}" -w cli
+          mkdir -p artifacts
+          (cd cli && npm pack --pack-destination "$GITHUB_WORKSPACE/artifacts")
+
+      # --- GUI plugin extension --------------------------------------------
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cache Ghidra
+        id: cache-ghidra
+        uses: actions/cache@v4
+        with:
+          path: ~/ghidra-dist
+          key: ghidra-${{ env.GHIDRA_VERSION }}
+
+      - name: Download & unpack Ghidra
+        if: steps.cache-ghidra.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/ghidra-dist
+          curl -fSL -o /tmp/ghidra.zip "$GHIDRA_URL"
+          unzip -q /tmp/ghidra.zip -d ~/ghidra-dist
+
+      - name: Locate Ghidra install
+        id: ghidra
+        run: |
+          DIR="$(find ~/ghidra-dist -maxdepth 1 -type d -name 'ghidra_*' | head -1)"
+          test -n "$DIR" || { echo "Ghidra install dir not found"; exit 1; }
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Build plugin extension
+        env:
+          GHIDRA_INSTALL_DIR: ${{ steps.ghidra.outputs.dir }}
+        run: |
+          # Ensure the plugin's core twin is in sync before compiling.
+          node cli/bridge/sync-gui-core.mjs
+          (cd plugin && gradle buildExtension)
+          cp plugin/dist/*.zip artifacts/
+
+      - name: List artifacts
+        run: ls -la artifacts/
+
+      # --- Publish ----------------------------------------------------------
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: ghidra-ai-cli ${{ steps.tag.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            artifacts/*.tgz
+            artifacts/*.zip
+            scripts/install.sh

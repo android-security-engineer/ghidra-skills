@@ -7,3 +7,16 @@ services:
       - ./projects:/app/projects
       - ./binaries:/app/binaries
     working_dir: /app
+
+  # Server mode — persistent bridge for fast iterative analysis
+  ghidra-ai-server:
+    build: .
+    environment:
+      - GHIDRA_INSTALL_DIR=/opt/ghidra
+    volumes:
+      - ./projects:/app/projects
+      - ./binaries:/app/binaries
+    ports:
+      - "18473-18480:18473-18480"
+    working_dir: /app
+    command: ["--project", "analysis", "server", "start", "--port", "18473"]
